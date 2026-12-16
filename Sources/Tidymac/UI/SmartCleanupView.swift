@@ -41,6 +41,7 @@ struct SmartCleanupView: View {
                         analyzingPlaceholder
                     } else {
                         suggestionsCard
+                        FillCard()
                         if !smart.regrowing.isEmpty { regrowCard }
                         if !smart.keep.isEmpty { keepCard }
                     }
@@ -332,6 +333,127 @@ private struct FlowChips: View {
 }
 
 // MARK: - Satırlar
+
+/// "Son temizlikten bu yana ne doldu?": modelden bağımsız, yalnızca ölçüm.
+private struct FillCard: View {
+    @EnvironmentObject private var fill: FillStore
+    @EnvironmentObject private var app: AppState
+    @State private var showAll = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                SectionTitle(symbol: "chart.line.uptrend.xyaxis", color: .teal,
+                             title: L("Son temizlikten bu yana ne doldu", "What filled up since the last cleanup", "Что заполнилось с последней очистки"),
+                             subtitle: subtitle)
+                Spacer()
+                if fill.isMeasuring || fill.isCapturing {
+                    ProgressView().controlSize(.small)
+                } else if fill.baseline != nil {
+                    Button { Task { await fill.refresh(force: true) } } label: {
+                        Label(L("Yeniden ölç", "Measure again", "Измерить снова"), systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            content
+        }
+        .card()
+        .task { await fill.refresh() }
+    }
+
+    private var subtitle: String {
+        guard let date = fill.baselineDate else {
+            return L("Her temizlikten sonra klasör boyutları kaydedilir; burada aradan büyüyenler görünür",
+                     "Folder sizes are saved after every cleanup; what grew since then shows up here",
+                     "После каждой очистки сохраняются размеры папок; здесь видно, что выросло с тех пор")
+        }
+        var text = L("\(Fmt.relative(date)) temizlendi", "Cleaned \(Fmt.relative(date))", "Очищено \(Fmt.relative(date))")
+        if fill.measuredAt != nil, fill.filled > 0 {
+            text += L(" · o zamandan beri diskte \(Fmt.bytes(fill.filled)) azaldı", " · \(Fmt.bytes(fill.filled)) less free space since then", " · с тех пор свободно на \(Fmt.bytes(fill.filled)) меньше")
+        }
+        return text
+    }
+
+    @ViewBuilder private var content: some View {
+        if fill.baseline == nil {
+            HStack(spacing: 10) {
+                Text(L("Henüz bir temizlik kaydı yok. İlk temizlikten sonra burada nelerin büyüdüğünü göreceksin.",
+                       "No cleanup recorded yet. After your first cleanup you'll see here what grew.",
+                       "Очисток ещё не было. После первой очистки здесь будет видно, что выросло."))
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("Şimdiden başlangıç noktası al", "Start tracking from now", "Начать отслеживание сейчас")) {
+                    Task { await fill.captureBaseline() }
+                }
+                .disabled(fill.isCapturing)
+            }
+        } else if fill.isCapturing {
+            Text(L("Klasör boyutları kaydediliyor…", "Saving folder sizes…", "Сохранение размеров папок…"))
+                .font(.callout).foregroundStyle(.secondary)
+        } else if fill.measuredAt == nil {
+            Text(L("Bugünkü boyutlar ölçülüyor…", "Measuring today's sizes…", "Измерение текущих размеров…"))
+                .font(.callout).foregroundStyle(.secondary)
+        } else if fill.rows.isEmpty {
+            Label(L("Kayda değer bir büyüme yok (50 MB üstü).", "Nothing grew noticeably (over 50 MB).", "Заметного роста нет (больше 50 МБ)."),
+                  systemImage: "checkmark.seal")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            let total = fill.rows.reduce(Int64(0)) { $0 + $1.growth }
+            ForEach(showAll ? fill.rows : Array(fill.rows.prefix(6))) { row in
+                FillRowView(row: row, total: total) {
+                    app.storage.scan(path: row.path)
+                    app.tab = .storage
+                }
+            }
+            if fill.rows.count > 6 {
+                Button(showAll ? L("Daha az göster", "Show less", "Показать меньше")
+                               : L("\(fill.rows.count - 6) klasör daha", "\(fill.rows.count - 6) more folders", "Ещё папок: \(fill.rows.count - 6)")) {
+                    showAll.toggle()
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+            }
+        }
+    }
+}
+
+private struct FillRowView: View {
+    let row: FillRow
+    let total: Int64
+    let openInMap: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "folder.fill").foregroundStyle(.teal).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(row.name).lineLimit(1)
+                    if row.isNew { Badge(text: L("Yeni", "New", "Новое"), color: .teal) }
+                }
+                Text(row.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                GeometryReader { g in
+                    Capsule().fill(Color.teal.opacity(0.7))
+                        .frame(width: max(3, g.size.width * CGFloat(row.growth) / CGFloat(max(1, total))))
+                }
+                .frame(height: 4)
+            }
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text("+" + Fmt.bytes(row.growth)).font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(Color.teal.readable)
+                Text(L("şu an \(Fmt.bytes(row.now))", "now \(Fmt.bytes(row.now))", "сейчас \(Fmt.bytes(row.now))"))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Button { openInMap() } label: { Image(systemName: "square.grid.3x3.square") }
+                .buttonStyle(.borderless)
+                .help(L("Depolama haritasında aç", "Open in the storage map", "Открыть на карте хранилища"))
+            Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: row.path)]) } label: { Image(systemName: "folder") }
+                .buttonStyle(.borderless)
+                .help(L("Finder'da göster", "Show in Finder", "Показать в Finder"))
+        }
+        .padding(.vertical, 4)
+    }
+}
 
 private struct SectionTitle: View {
     let symbol: String

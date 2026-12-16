@@ -30,6 +30,8 @@ final class StorageStore: ObservableObject {
     @Published private(set) var adminDone = false
 
     private var token: CancelToken?
+    /// Haritadan silinen her şey Akıllı Temizlik'e "kullanıcı bunu temizledi" kararı olarak gider.
+    var onUserDeleted: (([UserCleanRecord]) -> Void)?
 
     var scanPath: String? {
         switch scope {
@@ -203,20 +205,24 @@ final class StorageStore: ObservableObject {
     func delete(_ node: FileNode, permanently: Bool) {
         guard node.isDeletable else { return }
         let url = URL(fileURLWithPath: node.path)
+        let size = node.size
         // Büyük bir klasörü (node_modules gibi) kalıcı silmek saniyeler sürebilir: arayüz donmasın diye arka planda.
         Task {
-            let message: String? = await Task.detached(priority: .userInitiated) {
+            let (message, learned): (String?, UserCleanRecord?) = await Task.detached(priority: .userInitiated) {
+                // Silmeden önce: tarihler hâlâ okunabilirken Akıllı Temizlik için kararı çıkar.
+                let record = SmartUserLearning.storageDeletion(path: url.path, size: size)
                 do {
                     if permanently {
                         try FileManager.default.removeItem(at: url)
                     } else {
                         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
                     }
-                    return nil
+                    return (nil, record)
                 } catch {
-                    return error.localizedDescription
+                    return (error.localizedDescription, nil)
                 }
             }.value
+            if let learned { onUserDeleted?([learned]) }
             if let message {
                 lastError = L("\(node.displayName) silinemedi: \(message)", "Couldn't delete \(node.displayName): \(message)", "Не удалось удалить \(node.displayName): \(message)")
             } else {

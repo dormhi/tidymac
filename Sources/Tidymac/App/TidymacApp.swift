@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
     let storage = StorageStore()
     let servers = DevServerStore()
     let overview = OverviewStore()
+    let fill = FillStore()
     let alerts = MemoryAlerts()
     let relief = MemoryRelief()
     let smart = SmartStore()
@@ -84,6 +85,15 @@ final class AppState: ObservableObject {
             self?.monitor.refreshDisk()
             self?.overview.invalidate()
         }
+        // Akıllı Temizlik yalnızca kendi önerilerinden değil, Detaylı Temizlik ve Depolama haritasındaki kararlardan da öğrenir.
+        cleanup.onUserCleaned = { [weak self] in self?.smart.learnFromUser($0) }
+        storage.onUserDeleted = { [weak self] records in
+            self?.smart.learnFromUser(records)
+            self?.fill.scheduleBaseline()
+        }
+        // Her temizlikten sonra "ne doldu?" için yeni başlangıç noktası.
+        cleanup.onAnyCleanFinished = { [weak self] in self?.fill.scheduleBaseline() }
+        smart.onAnyCleanFinished = { [weak self] in self?.fill.scheduleBaseline() }
         // Otomatik kontrol (15 dk'da bir) arka plandayken günde bir kez sessiz gözlem yapar: öğrenme için boyut geçmişi.
         cleanup.onIdleTick = { [weak self] in
             await self?.smart.autoRunIfNeeded()
@@ -158,6 +168,7 @@ extension View {
             .environmentObject(state.overview)
             .environmentObject(state.relief)
             .environmentObject(state.smart)
+            .environmentObject(state.fill)
             .buttonStyle(.glass)
     }
 }
