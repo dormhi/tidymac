@@ -176,6 +176,10 @@ The tab holds three jobs, each a card with one on/off switch and a plain questio
 - **Used, then left behind:** the suggestions. Each row has a reason line (*Project idle for 73 days*, *Its app is no
   longer installed*), a confidence bar, the size, and on hover **Don't suggest** and Finder. Homebrew and Ollama are
   removed with their own tools, so those rows offer **Copy command** (`brew cleanup`, `ollama rm …`) instead of a checkbox.
+- **What filled up since the last cleanup:** independent of the model. After every cleanup (any screen, automatic
+  ones included) folder sizes in your home folder (three levels deep) and Applications are saved in the background;
+  this card compares them with today and lists the folders that grew by more than 50 MB, pointing at the most specific
+  folder responsible, with how much free space you lost since. Each row opens the storage map or Finder.
 - **Refills quickly · not worth cleaning:** caches that came back within days of the last cleanup.
 - **Untouched but looks important:** old folders with documents, photos or code, kinds you never accept, and
   information only: apps unopened for 120+ days, iPhone backups and Mail attachments. Never suggested.
@@ -218,7 +222,7 @@ Two models, both trained only on your Mac with your own decisions. No Core ML, n
 | --- | --- |
 | Features | Days unchanged, days unopened (or *unknown*), size, growth this week, *grew fast then stopped*, *refilled after cleaning*, app removed / app running, project idle / project busy, a newer version exists, can be downloaded again, you cleaned it before |
 | Starting point | Weights tuned by hand from the cleanup rules, so it gives sensible suggestions on day one |
-| Learns from | Cleaning a suggestion (yes) · **Don't suggest** (no, and that path is muted) · a cleaned folder refilling within 7 days (no) · a cleaned folder not coming back for 30 days (yes) |
+| Learns from | Cleaning a suggestion (yes) · **Don't suggest** (no, and that path is muted) · a cleaned folder refilling within 7 days (no) · a cleaned folder not coming back for 30 days (yes) · what you delete in **Detailed Cleanup** (yes) and the **storage map** (yes, a bit weaker) · items a preset ticked that you unticked on purpose (a weak no) |
 | Guard rails | Each update is small and pulled back toward the starting weights, so one click can't wreck it |
 | Memory | Logistic model ~1 KB, network ~18 KB, example archive up to ~7 MB; size history (up to 45 samples per path) is a few tens of KB. Loaded only while analysing or learning |
 | When it runs | When you open the tab (at most every 6 hours), after regular and quick cleanups, and once a day in the background via the automation check. No daemon |

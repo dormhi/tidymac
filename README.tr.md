@@ -175,6 +175,10 @@ Sekmede üç iş var; her biri tek açma/kapama anahtarı ve sade bir soru-cevap
 - **Kullanılıp bırakılanlar:** öneriler. Her satırda bir neden (*Proje 73 gündür boşta*, *Uygulaması artık yüklü
   değil*), güven çubuğu, boyut ve üzerine gelince **Önerme** ile Finder tuşu var. Homebrew ve Ollama kendi araçlarıyla
   silinir; bu satırlarda kutucuk yerine **Komutu kopyala** (`brew cleanup`, `ollama rm …`) çıkar.
+- **Son temizlikten bu yana ne doldu:** modelden bağımsız. Her temizlikten sonra (hangi ekrandan olursa olsun, otomatikler
+  dahil) ev klasöründeki (üç seviye) ve Uygulamalar'daki klasör boyutları arka planda kaydedilir; bu kart onları bugünle
+  karşılaştırır, 50 MB'tan fazla büyüyen klasörleri asıl sorumlu en alt klasöre inerek listeler ve o zamandan beri ne
+  kadar boş alan kaybettiğini söyler. Her satır depolama haritasında ya da Finder'da açılır.
 - **Hızlı geri dolanlar · temizlemeye değmez:** son temizlikten birkaç gün sonra geri dolan önbellekler.
 - **Dokunulmayan ama önemli görünenler:** belge, fotoğraf veya kod içeren eski klasörler, hiç kabul etmediğin türler ve
   yalnızca bilgi olanlar: 120+ gündür açılmamış uygulamalar, iPhone yedekleri ve Mail ekleri. Asla önerilmez.
@@ -218,7 +222,7 @@ listen.
 | --- | --- |
 | Özellikler | Kaç gündür değişmedi, kaç gündür açılmadı (veya *bilinmiyor*), boyut, bu haftaki büyüme, *hızla büyüyüp durması*, *temizlendikten sonra geri dolması*, uygulaması silinmiş / açık, proje boşta / projede iş sürüyor, daha yeni sürümü var, yeniden indirilebilir, daha önce temizlemişsin |
 | Başlangıç | Temizlik kurallarından elle ayarlanmış ağırlıklar; ilk günden makul öneriler verir |
-| Neyden öğrenir | Öneriyi temizlemen (evet) · **Önerme** (hayır, o yol susturulur) · temizlenen klasörün 7 gün içinde geri dolması (hayır) · 30 gün boyunca geri gelmemesi (evet) |
+| Neyden öğrenir | Öneriyi temizlemen (evet) · **Önerme** (hayır, o yol susturulur) · temizlenen klasörün 7 gün içinde geri dolması (hayır) · 30 gün boyunca geri gelmemesi (evet) · **Detaylı Temizlik**'te sildiklerin (evet) ve **depolama haritası**ndan sildiklerin (evet, biraz daha zayıf) · kipin seçip senin bilerek kaldırdığın öğeler (zayıf bir hayır) |
 | Korkuluklar | Her güncelleme küçüktür ve başlangıç ağırlıklarına doğru geri çekilir; tek bir tıklama modeli bozamaz |
 | Bellek | Lojistik model ~1 KB, sinir ağı ~18 KB, örnek arşivi en çok ~7 MB; boyut geçmişi (yol başına en fazla 45 ölçüm) birkaç on KB. Yalnızca analiz ve öğrenme sırasında yüklenir |
 | Ne zaman çalışır | Sekmeyi açınca (en fazla 6 saatte bir), normal ve hızlı temizliklerden sonra ve otomasyon kontrolüyle arka planda günde bir kez. Arka plan servisi yok |

@@ -157,6 +157,12 @@ final class CleanupStore: ObservableObject {
     @Published private(set) var progressCard: CleaningProgress?
 
     var onDiskChanged: (() -> Void)?
+    /// Kullanıcı kendi seçimiyle temizlik yaptı: Akıllı Temizlik bundan öğrenir (temizlenen + bilerek bırakılan).
+    var onUserCleaned: (([UserCleanRecord]) -> Void)?
+    /// Bir temizlik bitti (hangi yoldan olursa olsun): "son temizlikten bu yana ne doldu" başlangıç noktası.
+    var onAnyCleanFinished: (() -> Void)?
+    /// Kipin kendi seçtikleri: kullanıcının bunlardan bilerek çıkardıkları ayrı bir sinyal.
+    private var presetSelection: Set<String> = []
     /// Otomatik kontrolün her turunda (15 dk) çağrılır.
     var onIdleTick: (() async -> Void)?
     private var autoTimer: Timer?
@@ -290,6 +296,7 @@ final class CleanupStore: ObservableObject {
         preset = newPreset
         UserDefaults.standard.set(newPreset.rawValue, forKey: Prefs.cleanupPreset)
         selected = Set(items.filter(newPreset.includes).map(\.id))
+        presetSelection = selected
     }
 
     // MARK: Alt öğeler (bir öğenin içini aç)
@@ -350,6 +357,7 @@ final class CleanupStore: ObservableObject {
         subItems = [:]
         let p = preset == .custom ? .balanced : preset
         selected = Set(found.filter(p.includes).map(\.id))
+        presetSelection = selected
         if preset == .custom { preset = .balanced }
         lastScan = Date()
         isScanning = false
@@ -374,6 +382,9 @@ final class CleanupStore: ObservableObject {
         isCleaning = true
         let toTrash = UserDefaults.standard.bool(forKey: Prefs.deleteToTrash)
         progressCard = CleaningProgress(total: targets.count, toTrash: toTrash, goal: targets.reduce(0) { $0 + $1.size })
+        // Silmeden önce: tarihler ve boyutlar hâlâ yerindeyken kararları çıkar.
+        let unticked = items.filter { presetSelection.contains($0.id) && !selected.contains($0.id) }
+        let learned = SmartUserLearning.cleaned(targets) + SmartUserLearning.keptOnPurpose(unticked)
         let result = await Task.detached(priority: .userInitiated) {
             CleanupEngine.clean(targets, toTrash: toTrash) { done, _, title, freed in
                 Task { @MainActor [weak self] in
@@ -390,9 +401,10 @@ final class CleanupStore: ObservableObject {
         progressCard?.freed = result.freed
         progressCard?.phase = .refreshing
         onDiskChanged?()
-        await SmartDisk.shared.recordCleaned(targets.map { ($0.id, $0.size) })
+        onUserCleaned?(learned)
         await scanAll()
         progressCard = nil
+        onAnyCleanFinished?()
     }
 
     // MARK: Hızlı / otomatik temizlik
@@ -410,6 +422,7 @@ final class CleanupStore: ObservableObject {
         }.value
         quickState = .done(freed: result.freed, items: result.cleanedItems)
         await SmartDisk.shared.recordCleaned(targets.map { ($0.id, $0.size) })
+        onAnyCleanFinished?()
         lastAutoDate = Date()
         lastAutoBytes = result.freed
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Prefs.lastAutoCleanDate)

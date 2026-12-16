@@ -127,6 +127,23 @@ final class SmartStore: ObservableObject {
     }
 
     var onDiskChanged: (() -> Void)?
+    var onAnyCleanFinished: (() -> Void)?
+
+    /// Detaylı Temizlik ve Depolama haritasındaki kararlar: model kendi önerileri dışında da öğrenir.
+    func learnFromUser(_ records: [UserCleanRecord]) {
+        guard !records.isEmpty else { return }
+        Task {
+            let r = await SmartDisk.shared.learnFromUser(records)
+            stats.updates = r.updates
+            stats.netShare = r.share
+            stats.decisions += records.filter { $0.label >= 0.5 || $0.weight >= 0.5 }.count
+            stats.examples += r.learned
+            // Temizlenen yollar artık öneri listesinde durmasın.
+            let gone = Set(records.filter { $0.label >= 0.5 }.map(\.id))
+            items.removeAll { gone.contains($0.id) }
+            selected.subtract(gone)
+        }
+    }
 
     var suggestions: [SmartItem] { items.filter { $0.section == .suggest } }
     var regrowing: [SmartItem] { items.filter { $0.section == .regrows } }
@@ -536,6 +553,7 @@ final class SmartStore: ObservableObject {
         }
         isCleaning = false
         onDiskChanged?()
+        onAnyCleanFinished?()
         return result
     }
 
