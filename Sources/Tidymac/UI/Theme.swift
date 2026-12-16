@@ -23,6 +23,7 @@ extension MainTab {
         switch self {
         case .overview: .indigo
         case .cleanup: .green
+        case .uninstall: .pink
         case .storage: .orange
         case .memory: .blue
         case .automation: .purple

@@ -56,6 +56,7 @@ struct MainWindow: View {
                 switch state.tab {
                 case .overview: OverviewView()
                 case .cleanup: CleanupView()
+                case .uninstall: UninstallView()
                 case .storage: StorageView()
                 case .memory: MemoryView()
                 case .automation: AutomationView()

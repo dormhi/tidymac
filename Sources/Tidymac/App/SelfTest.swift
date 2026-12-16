@@ -19,10 +19,17 @@ enum Snapshot {
         Task { await state.processes.autoRefresh(every: 3) }
         Task { await state.servers.refresh() }
         Task { await state.smart.analyze() }
+        Task { await state.uninstall.load() }
         try? await Task.sleep(nanoseconds: 45_000_000_000)  // taramalar bitsin
         if ProcessInfo.processInfo.environment["TIDY_DEMO"] != nil { state.smart.keepOnlyDemo(roots: Prefs.roots) }
         if let root = state.storage.root {
             state.storage.selection = root.children.first { $0.kind == .directory }
+        }
+        // Kaldırıcı: en büyük uygulama seçili görünsün (verileriyle).
+        let preferred = ["Visual Studio Code", "Spotify", "Google Chrome"]
+        if let big = state.uninstall.apps.first(where: { preferred.contains($0.name) })
+            ?? state.uninstall.apps.max(by: { $0.bundleSize < $1.bundleSize }) {
+            state.uninstall.select(.app(big.id))
         }
         for tab in MainTab.allCases {
             state.tab = tab

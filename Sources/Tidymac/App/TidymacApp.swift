@@ -2,13 +2,14 @@ import SwiftUI
 import AppKit
 
 enum MainTab: String, CaseIterable, Identifiable, Hashable {
-    case overview, cleanup, storage, memory, automation, smart, settings
+    case overview, cleanup, uninstall, storage, memory, automation, smart, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .overview: L("Genel Bakış", "Overview", "Обзор")
         case .cleanup: L("Temizlik", "Cleanup", "Очистка")
+        case .uninstall: L("Kaldırıcı", "Uninstaller", "Удаление")
         case .storage: L("Depolama", "Storage", "Хранилище")
         case .memory: L("Bellek", "Memory", "Память")
         case .automation: L("Otomasyon", "Automation", "Автоматизация")
@@ -21,6 +22,7 @@ enum MainTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: "gauge.with.dots.needle.67percent"
         case .cleanup: "sparkles"
+        case .uninstall: "xmark.app"
         case .storage: "square.grid.3x3.square"
         case .memory: "memorychip"
         case .automation: "wand.and.stars"
@@ -59,6 +61,7 @@ final class AppState: ObservableObject {
     let servers = DevServerStore()
     let overview = OverviewStore()
     let fill = FillStore()
+    let uninstall = UninstallStore()
     let alerts = MemoryAlerts()
     let relief = MemoryRelief()
     let smart = SmartStore()
@@ -94,6 +97,11 @@ final class AppState: ObservableObject {
         // Her temizlikten sonra "ne doldu?" için yeni başlangıç noktası.
         cleanup.onAnyCleanFinished = { [weak self] in self?.fill.scheduleBaseline() }
         smart.onAnyCleanFinished = { [weak self] in self?.fill.scheduleBaseline() }
+        uninstall.onRemoved = { [weak self] in
+            self?.monitor.refreshDisk()
+            self?.overview.invalidate()
+            self?.fill.scheduleBaseline()
+        }
         // Otomatik kontrol (15 dk'da bir) arka plandayken günde bir kez sessiz gözlem yapar: öğrenme için boyut geçmişi.
         cleanup.onIdleTick = { [weak self] in
             await self?.smart.autoRunIfNeeded()
@@ -169,6 +177,7 @@ extension View {
             .environmentObject(state.relief)
             .environmentObject(state.smart)
             .environmentObject(state.fill)
+            .environmentObject(state.uninstall)
             .buttonStyle(.glass)
     }
 }
