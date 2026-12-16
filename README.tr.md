@@ -78,6 +78,7 @@ Tidymac bunun tersi: alanın ve belleğin tam olarak nereye gittiğini gösteren
 | 🛰️ **Dev server bulucu** | TCP portu dinleyen her süreç; proje klasörü, port (`localhost`'u açar), çalışma süresi ve bellekle. Üç gün önce unuttuğun `npm run dev`'i bul. |
 | 🤖 **Otomasyon** | Tek tek açılıp kapatılabilen sekiz önbellek kuralı, zamanlama, disk azalınca tetikleme, *ne silinir?* önizlemesi bellek sıkıştığında senin seçtiğin uygulamaları kapatan isteğe bağlı RAM rahatlatma ve **Akıllı kip**: temizliği öğrenen modele bırak, yalnızca çok emin olduklarını temizlesin. |
 | ✨ **Akıllı Temizlik** | Cihaz üstünde, yalnızca senin kararlarınla eğitilen bir model (lojistik model + küçük bir sinir ağı) kullanıp bıraktıklarını sıralar: boştaki projelerin `node_modules`'ı, sildiğin uygulamaların kalıntıları, eski Playwright / Node / Python / Homebrew / cihaz sembolü sürümleri, bir kere denediğin yapay zeka modelleri. Her öneri *neden* önerildiğini ve ne kadar emin olduğunu söyler. Temizlediklerinden, gizlediklerinden ve temizlenen klasörlerin geri dolup dolmadığından öğrenir; kararlarını uygulama, proje ve klasör bazında hatırlar. Hemen geri dolan önbellekleri "temizlemeye değmez" diye ayırır, eski ama önemli dosyaları asla önermez. |
+| 🗑️ **Kaldırıcı** | Bir uygulamayı *bütün verileriyle* kaldırır: uygulamanın kendisi, Application Support, önbellekler, ayarlar, korumalı alan ve grup klasörleri, çerezler ve web verisi, pencere durumu, günlükler ve çökme raporları, başlangıç ajanları / servisleri ve yardımcı araçlar; hem senin hem sistem kütüphanesinde. Yalnızca adıyla eşleşenler gösterilir ama seçili gelmez; sistem genelindekiler için bir kez yönetici parolası istenir. Önceden sildiğin uygulamaların kalıntılarını da listeler. Apple uygulamaları hiç sunulmaz. |
 | 🛡️ **Asla dokunma listesi** | Bir öğeye veya projenin tamamına sağ tıklayıp kalıcı olarak hariç tut. Her tarama, kip, otomasyon ve silme motorunun kendisi buna uyar. |
 | 🌓 **Cam görünüm: Açık, Koyu veya Sistem** | Yumuşak mor, pembe ve turkuaz bir zemin üstünde buzlu cam kartlar ve yarı saydam kenar çubuğu; ana eylemler için degrade butonlar. Zemin bir kez çizilir, sonra yalnızca ölçeklenir. Tema *Ayarlar › Görünüm ve dil* bölümünden seçilir. Kenar çubuğu kaybolmak yerine çerçeveli ince bir simge rayına daralır. |
 | 🌐 **Türkçe, İngilizce ve Rusça** | Mac'in diline uyar (macOS Türkçe veya Rusçaysa o dil, değilse İngilizce); Ayarlar'dan istediğin an değiştirilebilir, yeniden başlatma gerekmez. |
@@ -162,6 +163,23 @@ Sekmede üç iş var; her biri tek açma/kapama anahtarı ve sade bir soru-cevap
 - **Bellek sıkışınca uygulama kapat:** *Ne zaman?* (baskı yüksek / kritik / swap %X dolunca, N dakika sürerse) · *Hangi uygulamalar?* (senin listen) · *Hangileri kapansın?* (yalnızca N dakikadır kullanmadıkların). Alt satır koşulun şu an sağlanıp sağlanmadığını ve sırada kimin olduğunu gösterir.
 
 *Asla dokunulmayanlar*, *Gelişmiş* (bildirimler, açık uygulamalar, günlük yaşı, bekleme süresi) ve *Geçmiş* gerekene kadar kapalı durur. Tüm işler **varsayılan olarak kapalı**.
+
+### Kaldırıcı
+
+<p align="center">
+  <img src="docs/images/tr/uninstall.png" width="820" alt="Kaldırıcı: solda boyutlarıyla kurulu uygulamalar, sağda seçilen uygulamaya ait her şey">
+</p>
+
+- **Sol:** kurulu uygulamalar (Apple'ın kendi uygulamaları ve Tidymac hariç), boyut ve son kullanımla; sıralanabilir ve
+  aranabilir. Altında **silinmiş uygulamaların kalıntıları**: uygulaması artık kurulu olmayan veri klasörleri.
+- **Sağ:** seçilen uygulamaya ait her şey, gruplanmış olarak: uygulama, uygulama verisi, önbellekler, ayarlar, korumalı
+  alanlar, paylaşılan grup verisi, web verisi ve çerezler, pencere durumu, günlükler ve çökme raporları, başlangıç ajanları /
+  servisleri, yardımcı araçlar. Uygulama kimliğiyle eşleşenler seçili gelir. Yalnızca uygulamanın adıyla eşleşen klasörler
+  (ör. `~/Library/Application Support/Code`, `~/.vscode`) *Ad eşleşmesi* etiketiyle gösterilir ve işaretlemek sana kalır;
+  aynı adı, geliştirici grubunu ya da üretici klasörünü paylaşan başka bir kurulu uygulama varsa hiç önerilmez.
+- **Kaldır:** açık uygulama önce kapatılır, başlangıç ajanları durdurulur, sonra hepsi Çöp Kutusu'na taşınır (ya da kalıcı
+  silinir). `/Library` içinde root gerektirenler tek bir yönetici parolası penceresinden sonra silinir. Son bir güvenlik kapısı
+  silmeden hemen önce her yolu yeniden kontrol eder.
 
 ### Akıllı Temizlik
 
@@ -342,11 +360,12 @@ xattr -dr com.apple.quarantine /Applications/Tidymac.app
 
 | Nerede | Ne |
 | --- | --- |
-| `⌘1` … `⌘7` | Genel Bakış, Temizlik, Depolama, Bellek, Otomasyon, Akıllı Temizlik, Ayarlar |
+| `⌘1` … `⌘8` | Genel Bakış, Temizlik, Kaldırıcı, Depolama, Bellek, Otomasyon, Akıllı Temizlik, Ayarlar |
 | `⌃⌘S` veya kenar çubuğu tuşu | Kenar çubuğunu simge rayına daralt ve geri aç |
 | Menü çubuğu › **Hızlı Temizlik** | Otomasyon kurallarını şimdi çalıştır |
 | Genel Bakış | Herhangi bir yüzdeye tıkla; o öğe depolama haritasında veya temizlik listesinde açılır |
 | Temizlik | Bir kip seç veya öğeleri işaretle, sonra **Temizle**. Sağ tık › *Asla dokunma* |
+| Kaldırıcı | Bir uygulama seç, bulunanlara bak, **Kaldır** · silinmiş uygulamaların kalıntıları uygulamaların altında listelenir |
 | Depolama | *Tüm Disk / Ev Klasörü / Klasör…* seç, tara, bloklara çift tıklayarak içine gir |
 | Bellek | *Yeniden Başlat* uygulamayı yeniden başlatır, *Kapat* kapatır, *Zorla Kapat* zorla kapatır. Uygulamaya sağ tık › korunanlara ekle. *Durdur* bir dev server'ı kapatır |
 | Otomasyon | Bir işi aç, sorularını yanıtla, temizlenecekleri kutucuklara tıklayarak seç. **Ne silinir?** önizler, **Şimdi çalıştır** uygular |
@@ -443,6 +462,7 @@ Sources/Tidymac/
 ├── App/        Giriş noktası, AppState ve yönlendirme, --selftest / --snapshot
 ├── Core/       Bellek, disk ve süreç okuyucuları, dev server bulucu, uyarılar, RAM rahatlatma, genel bakış verisi
 ├── Cleanup/    Modeller ve otomasyon kuralları, tarayıcı, büyük dosya bulucu, silme motoru ve store
+├── Uninstall/  Uygulama kaldırıcı: kurulu uygulamalar, veri bulucu (kimlik, ad, ekip, üretici), güvenli silme, kalıntılar
 ├── Storage/    fts(3) gezgini, disk tarayıcı, sistem birimi ve yönetici taraması, güvenlik sınıflandırıcısı, treemap yerleşimi, depolama store'u
 ├── Smart/      Akıllı Temizlik: özellikler, lojistik model ve sinir ağı, boyut geçmişi, dedektörler, analiz, akıllı otomasyon
 └── UI/         Menü paneli, ana pencere, Genel Bakış, Temizlik, Depolama, Bellek, Otomasyon, Akıllı Temizlik, Ayarlar, tema

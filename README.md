@@ -77,6 +77,7 @@ system files**, and stays out of the way in the menu bar.
 | 🛰️ **Dev server finder** | Every process listening on a TCP port with project folder, port (opens `localhost`), uptime and memory — find the `npm run dev` you forgot three days ago. |
 | 🤖 **Automation** | Eight cache rules you can toggle one by one, a schedule, low-disk trigger, *what would be deleted?* preview, optional RAM relief that closes the apps you chose when memory stays tight, and **Smart mode**: hand cleanup to the learned model, which only cleans what it is very sure about. |
 | ✨ **Smart Cleanup** | An on-device model (a logistic model plus a small neural network, trained on your own decisions) ranks what you used and then left behind: idle projects' `node_modules`, leftovers of apps you removed, old Playwright / Node / Python / Homebrew / device-support versions, AI models you tried once. Every suggestion says *why* and how confident it is. It learns from what you clean, what you hide and whether cleaned folders come back, and remembers your choices per app, project and folder. Caches that refill right away are flagged as not worth cleaning, and old-but-important files are never suggested. |
+| 🗑️ **Uninstaller** | Removes an app *with all its data*: the app, Application Support, caches, preferences, sandbox and group containers, cookies and web data, saved state, logs and crash reports, launch agents / daemons and helper tools, in your Library and the system Library. Items matched only by name are shown but not preselected; system-wide items ask once for an administrator password. Also lists leftovers of apps you already deleted. Apple apps are never offered. |
 | 🛡️ **Never touch list** | Right-click any item or whole project to exclude it forever. Respected by every scan, preset, the automation and the deletion engine itself. |
 | 🌓 **Glass look: Light, Dark or System** | Frosted glass cards and a translucent sidebar over a soft purple, pink and teal background, with gradient buttons for the main actions. The background is drawn once and only scaled afterwards. Pick the theme in *Settings › Appearance and language*. The sidebar collapses into a slim framed icon rail instead of disappearing. |
 | 🌐 **Turkish, English and Russian** | Follows your Mac's language (Turkish or Russian if macOS uses it, English otherwise) and can be switched in Settings at any time, no restart needed. |
@@ -163,6 +164,23 @@ The tab holds three jobs, each a card with one on/off switch and a plain questio
 - **Quit apps when memory is tight**: *When?* (pressure high / critical / swap above X %, for N minutes) · *Which apps?* (your list) · *Which of them?* (only those unused for N minutes). The footer shows whether the condition is met right now and who is next.
 
 *Never touched*, *Advanced* (notifications, running apps, log age, cooldown) and *History* are folded away until you need them. All jobs are **off by default**.
+
+### Uninstaller
+
+<p align="center">
+  <img src="docs/images/uninstall.png" width="820" alt="Uninstaller: installed apps with sizes on the left, everything that belongs to the selected app on the right">
+</p>
+
+- **Left:** installed apps (Apple's own and Tidymac itself are left out) with size and last use, sortable and
+  searchable; below them, **leftovers of removed apps**: data folders whose app is no longer installed.
+- **Right:** everything that belongs to the selected app, grouped: the app, app data, caches, preferences, sandbox
+  containers, shared group data, web data and cookies, window state, logs and crash reports, launch agents / daemons,
+  helper tools. Matches by bundle id are preselected. Folders matched only by the app's name (for example
+  `~/Library/Application Support/Code`, `~/.vscode`) are shown with a *Name match* badge and left for you to tick, and
+  nothing is offered when another installed app shares that name, developer group or vendor folder.
+- **Remove:** the running app is quit first, launch agents are stopped, then everything goes to the Trash (or is deleted
+  permanently). Items in `/Library` that need root are removed after one administrator password prompt. A final gate
+  re-checks every path right before deletion.
 
 ### Smart Cleanup
 
@@ -337,11 +355,12 @@ xattr -dr com.apple.quarantine /Applications/Tidymac.app
 
 | Where | What |
 | --- | --- |
-| `⌘1` … `⌘7` | Overview, Cleanup, Storage, Memory, Automation, Smart Cleanup, Settings |
+| `⌘1` … `⌘8` | Overview, Cleanup, Uninstaller, Storage, Memory, Automation, Smart Cleanup, Settings |
 | `⌃⌘S` or the sidebar button | Collapse the sidebar to an icon rail and back |
 | Menu bar › **Quick Clean** | Run the automation rules now |
 | Overview | Click any percentage to open that item in the storage map or cleanup list |
 | Cleanup | Pick a preset or tick items, then **Clean**. Right-click › *Never touch* |
+| Uninstaller | Pick an app, review what was found, **Remove** · leftovers of deleted apps are listed under the apps |
 | Storage | Choose *Entire Disk / Home Folder / Folder…*, scan, double-click blocks to dive in |
 | Memory | *Restart* restarts an app, *Quit* quits, *Force Quit* force quits. Right-click an app › add to protected apps. *Stop* stops a dev server |
 | Automation | Turn a job on, answer its questions, click chips to pick what gets cleaned. **What gets deleted?** previews, **Run now** runs |
@@ -437,6 +456,7 @@ Sources/Tidymac/
 ├── App/        Entry point, AppState & navigation, --selftest / --snapshot
 ├── Core/       Memory, disk & process readers, dev server finder, alerts, RAM relief, overview data
 ├── Cleanup/    Models & automation rules, scanner, large-file finder, deletion engine & store
+├── Uninstall/  App uninstaller: installed apps, data finder (bundle id, name, team, vendor), safe removal, leftovers
 ├── Storage/    fts(3) walker, disk scanner, system volume & administrator scan, safety classifier, treemap layout, storage store
 ├── Smart/      Smart Cleanup: features, logistic model & neural network, size history, detectors, analysis, smart automation
 └── UI/         Menu bar panel, main window, Overview, Cleanup, Storage, Memory, Automation, Smart Cleanup, Settings, theme

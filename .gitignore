@@ -28,3 +28,6 @@ Icon?
 # Local snapshots / logs
 *.log
 snapshots/
+
+# Private planning notes (not published)
+notes/
