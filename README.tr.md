@@ -477,7 +477,11 @@ docs/images/    README görselleri (İngilizce, açık tema; tr/ altında Türk�
   [Mole](https://github.com/tw93/Mole) (MIT) projesinden ilham aldı. Kod kopyalanmadı; Tidymac bağımsız bir Swift
   uygulamasıdır.
 - Treemap yerleşimi: *Squarified Treemaps* — Bruls, Huijsing ve van Wijk.
+- Cihaz üzerindeki dil modeli, Alibaba Cloud'un [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) modelinin
+  ince ayarlı bir sürümüdür (Apache 2.0). [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) ile çalışır.
 
 ## Lisans
 
-[MIT](LICENSE)
+Uygulamanın kaynak kodu: [MIT](LICENSE).
+Model dosyası bu depoda yer almaz, yalnızca uygulamanın içinde gelir. Temel modelin lisansı ve bildirimler
+[Resources/Licenses](Resources/Licenses) klasöründedir.

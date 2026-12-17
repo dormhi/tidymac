@@ -52,7 +52,25 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 mkdir -p "$APP/Contents/Frameworks"
 cp build/llama/*.dylib "$APP/Contents/Frameworks/"
-cp build/llama/LICENSE "$APP/Contents/Resources/llama.cpp-LICENSE.txt" 2>/dev/null || true
+
+# Licenses: llama.cpp (MIT), Qwen3.5-0.8B (Apache 2.0, the model's base) and the notices for both.
+mkdir -p "$APP/Contents/Resources/Licenses"
+cp Resources/Licenses/* "$APP/Contents/Resources/Licenses/"
+cp build/llama/LICENSE "$APP/Contents/Resources/Licenses/llama.cpp-LICENSE.txt"
+
+# Language model: bundled as a plain file. The code signature seals it, and the app checks its SHA-256
+# (recorded in Info.plist here) before every first use. CI builds have no model file and ship without it.
+MODEL_FILE="${MODEL_FILE:-tidymac-v0-q4km.gguf}"
+if [[ -f "$MODEL_FILE" ]]; then
+    mkdir -p "$APP/Contents/Resources/Models"
+    cp "$MODEL_FILE" "$APP/Contents/Resources/Models/"
+    MODEL_SHA=$(shasum -a 256 "$MODEL_FILE" | cut -d' ' -f1)
+    /usr/libexec/PlistBuddy -c "Add :TidyModelFile string $(basename "$MODEL_FILE")" \
+        -c "Add :TidyModelSHA256 string $MODEL_SHA" "$APP/Contents/Info.plist"
+    echo "✓ Model gömüldü: $(basename "$MODEL_FILE") (${MODEL_SHA:0:12}…)"
+else
+    echo "! Model dosyası yok ($MODEL_FILE): uygulama modelsiz derlendi"
+fi
 
 # Sabit bir imza kimliği varsa onu kullan (Tam Disk Erişimi gibi izinler derlemeler arasında korunur), yoksa ad-hoc.
 IDENTITY="${SIGN_IDENTITY:--}"

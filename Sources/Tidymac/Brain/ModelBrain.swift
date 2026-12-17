@@ -33,13 +33,22 @@ actor ModelBrain {
 
     private let worker = BrainWorkerClient.shared
 
-    /// Where the model file lives: `TIDY_MODEL` (debugging), else Application Support/<bundle id>/Models.
+    /// Where the model file lives: `TIDY_MODEL` (debugging), else inside the app bundle (Resources/Models).
     nonisolated static var modelPath: String {
         if let p = ProcessInfo.processInfo.environment["TIDY_MODEL"] { return p }
-        return BrainStorage.dir.appendingPathComponent("Models/\(modelFileName)").path
+        let name = (Bundle.main.object(forInfoDictionaryKey: "TidyModelFile") as? String) ?? modelFileName
+        return Bundle.main.resourceURL?.appendingPathComponent("Models/\(name)").path ?? name
     }
 
     nonisolated static var isModelInstalled: Bool { FileManager.default.fileExists(atPath: modelPath) }
+
+    /// True when the model file is present and matches the SHA-256 the build recorded in Info.plist.
+    /// A `TIDY_MODEL` override is trusted as is (development).
+    nonisolated static var isModelUsable: Bool {
+        if ProcessInfo.processInfo.environment["TIDY_MODEL"] != nil { return isModelInstalled }
+        guard let expected = Bundle.main.object(forInfoDictionaryKey: "TidyModelSHA256") as? String else { return false }
+        return ModelIntegrity.verify(path: modelPath, expectedSHA256: expected)
+    }
 
     /// Judges each path in turn. A path the model can't answer for yields `nil`.
     func classify(_ queries: [BrainQuery], language: UILanguage = Lang.current) async -> [BrainVerdict?] {
@@ -51,6 +60,7 @@ actor ModelBrain {
     }
 
     func classify(_ q: BrainQuery, language: UILanguage = Lang.current) async -> BrainVerdict? {
+        guard Self.isModelUsable else { return nil }
         let start = Date()
         let user = BrainPrompts.classify(language) + q.path + (q.context.map { " " + $0 } ?? "")
         guard let text = try? await worker.generate(model: Self.modelPath, system: BrainPrompts.system(language),

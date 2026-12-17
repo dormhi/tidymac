@@ -470,7 +470,11 @@ docs/images/    README images (English, light theme; tr/ holds the Turkish, dark
 - The automation's cache target lists, age limits and *caches, not system files* approach were informed by
   [Mole](https://github.com/tw93/Mole) by tw93 (MIT). No code was copied; Tidymac is an independent Swift implementation.
 - Treemap layout: *Squarified Treemaps* — Bruls, Huijsing & van Wijk.
+- The on-device language model is a fine-tuned version of [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B)
+  by Alibaba Cloud (Apache 2.0). It runs with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
 
 ## License
 
-[MIT](LICENSE)
+The app's source code: [MIT](LICENSE).
+The model file is not in this repository; it ships only inside the app. Its base model's license and the notices are in
+[Resources/Licenses](Resources/Licenses).

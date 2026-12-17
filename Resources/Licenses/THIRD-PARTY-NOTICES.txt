@@ -1,0 +1,23 @@
+Tidymac — third-party notices
+==============================
+
+1. Tidymac language model (Contents/Resources/Models/*.gguf)
+
+   The bundled language model is a modified version of Qwen3.5-0.8B
+   (https://huggingface.co/Qwen/Qwen3.5-0.8B), Copyright 2026 Alibaba Cloud,
+   licensed under the Apache License, Version 2.0. The full license text is in
+   Qwen3.5-0.8B-LICENSE.txt next to this file.
+
+   Modifications made by Davut can cüci:
+   - fine-tuned with LoRA on Tidymac's own Mac-maintenance dataset;
+   - LoRA weights merged into the base model;
+   - converted to GGUF and quantized to Q4_K_M with llama.cpp.
+
+   The original Qwen3.5-0.8B weights are distributed by Alibaba Cloud under the
+   Apache License 2.0, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+
+2. llama.cpp (Contents/Frameworks/libllama*, libggml*)
+
+   https://github.com/ggml-org/llama.cpp, release b13364.
+   Copyright (c) 2023-2026 The ggml authors. MIT License; the full text is in
+   llama.cpp-LICENSE.txt next to this file.
