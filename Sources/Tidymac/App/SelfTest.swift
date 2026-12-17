@@ -31,6 +31,11 @@ enum Snapshot {
             ?? state.uninstall.apps.max(by: { $0.bundleSize < $1.bundleSize }) {
             state.uninstall.select(.app(big.id))
         }
+        // AI scan mode: let the model finish its review so the Cleanup tab shows its verdicts.
+        if state.cleanup.scanMode == .ai {
+            await state.cleanup.scanAll()
+            state.cleanupRequest = CleanupRequest(category: .devCaches)
+        }
         for tab in MainTab.allCases {
             state.tab = tab
             try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -142,8 +147,59 @@ enum SelfTest {
         exit(ok1 && ok2 && ok3 ? 0 : 1)
     }
 
+    /// `--selftest --ai-scan`: a real Cleanup scan, then the AI review on its items. Prints how long the review takes,
+    /// the memory peak (app + helper) and where the model's pick differs from the Balanced rules. Deletes nothing.
+    @MainActor
+    static func runAIScan() async {
+        let mb = { (b: UInt64) in Double(b) / 1_048_576 }
+        print("== AI scan")
+        let store = CleanupStore()
+        await BrainWorkerClient.shared.setIdleSeconds(3)
+        let t0 = Date()
+        await store.scanAll()
+        print(String(format: "  normal scan: %d items, %@ in %.1f s", store.items.count, Fmt.bytes(store.totalSize),
+                     Date().timeIntervalSince(t0)))
+        let idle = MemoryFootprint.current()
+        var peakApp = idle, peakHelper: UInt64 = 0
+        let sampler = Task { @MainActor in
+            while !Task.isCancelled {
+                peakApp = max(peakApp, MemoryFootprint.current())
+                if let pid = await BrainWorkerClient.shared.helperPID, let f = MemoryFootprint.of(pid) {
+                    peakHelper = max(peakHelper, f)
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        let t1 = Date()
+        await store.reviewWithAI()
+        let reviewTime = Date().timeIntervalSince(t1)
+        sampler.cancel()
+        let reviewed = store.items.filter { store.aiVerdicts[$0.id] != nil }.sorted { $0.size > $1.size }
+        print(String(format: "  AI review: %d items in %.1f s (%.2f s/item)", reviewed.count, reviewTime,
+                     reviewTime / Double(max(1, reviewed.count))))
+        var differ = 0
+        for item in reviewed {
+            let v = store.aiVerdicts[item.id]!
+            let ai = store.includes(.ai, item), rules = CleanupPreset.balanced.includes(item)
+            if ai != rules { differ += 1 }
+            let mark = ai == rules ? "  " : (ai ? "+ " : "- ")
+            print("  \(mark)\(ai ? "SİL " : "KORU") \(v.kind.padding(toLength: 9, withPad: " ", startingAt: 0)) \(v.source == .gate ? "[kapı]" : "      ") \(Fmt.bytes(item.size).padding(toLength: 9, withPad: " ", startingAt: 0)) \(AIReview.query(for: item, language: Lang.current).path) \(AIReview.context(for: item, language: Lang.current) ?? "")")
+            print("        \(v.reason)")
+        }
+        let aiSize = store.summary.presetSizes[.ai] ?? 0, balSize = store.summary.presetSizes[.balanced] ?? 0
+        print("  differs from Balanced: \(differ) of \(reviewed.count) (+ model selects, - model keeps)")
+        print("  selected size: AI \(Fmt.bytes(aiSize)) · Balanced \(Fmt.bytes(balSize))")
+        print(String(format: "  peak: app %.0f MB + helper %.0f MB = %.0f MB (limit 500)", mb(peakApp), mb(peakHelper),
+                     mb(peakApp + peakHelper)))
+        try? await Task.sleep(for: .seconds(6))
+        let helperAlive = await BrainWorkerClient.shared.helperPID != nil
+        print(String(format: "  after: app %.0f MB, helper %@", mb(MemoryFootprint.current()), helperAlive ? "STILL RUNNING" : "exited"))
+        exit(mb(peakApp + peakHelper) <= 500 && !helperAlive ? 0 : 1)
+    }
+
     @MainActor
     static func run() async {
+        if CommandLine.arguments.contains("--ai-scan") { await runAIScan() }
         if CommandLine.arguments.contains("--brain") { await runBrain() }
         if CommandLine.arguments.contains("--smart") { await runSmart() }
         let m = MemoryReader.read()

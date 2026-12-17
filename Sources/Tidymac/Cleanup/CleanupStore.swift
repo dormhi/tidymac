@@ -155,6 +155,17 @@ final class CleanupStore: ObservableObject {
     @Published private(set) var lastAutoBytes: Int64 = 0
     /// Ortadaki "Temizleniyor" kartı: silme ve ardından listenin yenilenmesi boyunca görünür.
     @Published private(set) var progressCard: CleaningProgress?
+    /// Normal or AI scan (kept across launches).
+    @Published private(set) var scanMode: ScanMode
+    /// The model's verdicts for the current items, by item id. Empty after a normal scan.
+    @Published private(set) var aiVerdicts: [String: BrainVerdict] = [:]
+    /// While the model reviews the items: (done, total).
+    @Published private(set) var aiProgress: (done: Int, total: Int)?
+    /// Verdicts already computed, keyed by item id + the context the model saw + language, so a rescan after a
+    /// cleanup doesn't ask the model again about unchanged items.
+    private var aiCache: [String: BrainVerdict] = [:]
+    /// The model reviews at most this many items per scan, largest first; the rest keep the Balanced rules.
+    static let aiReviewLimit = 80
 
     var onDiskChanged: (() -> Void)?
     /// Kullanıcı kendi seçimiyle temizlik yaptı: Akıllı Temizlik bundan öğrenir (temizlenen + bilerek bırakılan).
@@ -167,7 +178,11 @@ final class CleanupStore: ObservableObject {
     var onIdleTick: (() async -> Void)?
     private var autoTimer: Timer?
 
-    var isBusy: Bool { isScanning || isCleaning || quickState == .scanning || quickState == .cleaning }
+    var isBusy: Bool {
+        isScanning || isCleaning || aiProgress != nil || quickState == .scanning || quickState == .cleaning
+    }
+
+    var isAIAvailable: Bool { ModelBrain.isModelUsable }
 
     init() {
         let d = UserDefaults.standard
@@ -175,6 +190,8 @@ final class CleanupStore: ObservableObject {
         lastAutoDate = t > 0 ? Date(timeIntervalSince1970: t) : nil
         lastAutoBytes = Int64(d.integer(forKey: Prefs.lastAutoCleanBytes))
         preset = CleanupPreset(rawValue: d.string(forKey: Prefs.cleanupPreset) ?? "") ?? .balanced
+        scanMode = ScanMode(rawValue: d.string(forKey: Prefs.scanMode) ?? "") ?? .normal
+        if scanMode == .normal && preset == .ai { preset = .balanced }
     }
 
     // MARK: Seçim ve görünüm
@@ -196,7 +213,7 @@ final class CleanupStore: ObservableObject {
             s.total += item.size
             s.categoryTotals[item.category, default: 0] += item.size
             s.categoryCounts[item.category, default: 0] += 1
-            for p in [CleanupPreset.safe, .balanced, .aggressive] where p.includes(item) {
+            for p in [CleanupPreset.safe, .balanced, .aggressive, .ai] where includes(p, item) {
                 s.presetSizes[p, default: 0] += item.size
             }
         }
@@ -295,8 +312,18 @@ final class CleanupStore: ObservableObject {
         guard newPreset != .custom else { return }
         preset = newPreset
         UserDefaults.standard.set(newPreset.rawValue, forKey: Prefs.cleanupPreset)
-        selected = Set(items.filter(newPreset.includes).map(\.id))
+        selected = Set(items.filter { includes(newPreset, $0) }.map(\.id))
         presetSelection = selected
+    }
+
+    /// Whether a preset selects an item. The AI preset follows the model's verdict where there is one (never an
+    /// item in use); items the model didn't review fall back to Balanced. The model may keep anything the rules
+    /// would select, but it may only add items that can't hold personal data (AIReview.mayAdd).
+    func includes(_ p: CleanupPreset, _ item: CleanupItem) -> Bool {
+        guard p == .ai else { return p.includes(item) }
+        guard let v = aiVerdicts[item.id] else { return CleanupPreset.balanced.includes(item) }
+        guard v.safeToDelete, !item.inUse else { return false }
+        return CleanupPreset.balanced.includes(item) || AIReview.mayAdd(item)
     }
 
     // MARK: Alt öğeler (bir öğenin içini aç)
@@ -353,14 +380,58 @@ final class CleanupStore: ObservableObject {
         isScanning = true
         let ctx = await CleanupContext.current()
         let found = await CleanupScanner.scan(context: ctx, autoOnly: false)
+        aiVerdicts = [:]
         items = found
         subItems = [:]
-        let p = preset == .custom ? .balanced : preset
-        selected = Set(found.filter(p.includes).map(\.id))
+        var p = preset == .custom ? .balanced : preset
+        if scanMode == .normal && p == .ai { p = .balanced }
+        selected = Set(found.filter { includes(p, $0) }.map(\.id))
         presetSelection = selected
-        if preset == .custom { preset = .balanced }
+        preset = p
         lastScan = Date()
         isScanning = false
+        if scanMode == .ai { await reviewWithAI() }
+    }
+
+    /// Switches between normal and AI scan. Turning AI on reviews the items already found; no rescan is needed.
+    func setScanMode(_ mode: ScanMode) async {
+        guard mode != scanMode, !isBusy else { return }
+        guard mode == .normal || isAIAvailable else { return }
+        scanMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Prefs.scanMode)
+        if mode == .ai {
+            if lastScan == nil { await scanAll() } else { await reviewWithAI() }
+        } else {
+            aiVerdicts = [:]
+            if preset == .ai { apply(.balanced) }
+            rebuildSummary()
+        }
+    }
+
+    /// The model judges the largest items (up to `aiReviewLimit`), then makes the first selection.
+    /// The model runs in the TidymacBrain helper, which exits on its own once the review is over.
+    func reviewWithAI() async {
+        guard isAIAvailable, aiProgress == nil else { return }
+        let targets = Array(items.sorted { $0.size > $1.size }.prefix(Self.aiReviewLimit))
+        guard !targets.isEmpty else { return }
+        let language = Lang.current
+        aiProgress = (0, targets.count)
+        var verdicts: [String: BrainVerdict] = [:]
+        for (index, item) in targets.enumerated() {
+            let query = AIReview.query(for: item, language: language)
+            let key = "\(item.id)|\(query.context ?? "")|\(language)"
+            if let cached = aiCache[key] {
+                verdicts[item.id] = cached
+            } else if let v = await ModelBrain.shared.classify(query, language: language) {
+                verdicts[item.id] = v
+                aiCache[key] = v
+            }
+            aiProgress = (index + 1, targets.count)
+        }
+        aiVerdicts = verdicts
+        rebuildSummary()
+        aiProgress = nil
+        apply(.ai)
     }
 
     /// Öğe başlıkları ve notları tarama anında o dille yazılır. Dil değişince yeniden tarar,

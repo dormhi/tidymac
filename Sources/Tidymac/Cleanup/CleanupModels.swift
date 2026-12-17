@@ -97,7 +97,7 @@ struct CleanupItem: Identifiable, Hashable {
 }
 
 enum CleanupPreset: String, CaseIterable, Identifiable {
-    case safe, balanced, aggressive, custom
+    case safe, balanced, aggressive, ai, custom
     var id: String { rawValue }
 
     var title: String {
@@ -105,6 +105,7 @@ enum CleanupPreset: String, CaseIterable, Identifiable {
         case .safe: L("Güvenli", "Safe", "Безопасно")
         case .balanced: L("Dengeli", "Balanced", "Сбалансированно")
         case .aggressive: L("Agresif", "Aggressive", "Агрессивно")
+        case .ai: L("Yapay zekâ", "AI", "ИИ")
         case .custom: L("Özel", "Custom", "Свой выбор")
         }
     }
@@ -114,6 +115,7 @@ enum CleanupPreset: String, CaseIterable, Identifiable {
         case .safe: L("Yalnızca otomatik temizliğe uygun önbellekler ve framework önbellekleri", "Only caches eligible for automatic cleanup and framework caches", "Только кэши, разрешённые для автоочистки, и кэши фреймворков")
         case .balanced: L("Önbellekler, Xcode verisi, kurulum dosyaları ve uzun süredir kullanılmayan projelerin kalıntıları", "Caches, Xcode data, installers and leftovers of long-unused projects", "Кэши, данные Xcode, установщики и остатки давно не используемых проектов")
         case .aggressive: L("Tüm node_modules, .venv, build çıktıları, Playwright tarayıcıları ve Çöp Kutusu dahil. Kullanımdaki öğeler, eski indirmeler ve büyük dosyalar hariç", "Includes every node_modules, .venv, build output, Playwright browsers and the Trash. Excludes items in use, old downloads and large files", "Все node_modules, .venv, результаты сборок, браузеры Playwright и Корзина. Кроме используемых объектов, старых загрузок и больших файлов")
+        case .ai: L("Modelin seçimi: her öğeyi yolu ve kullanımıyla değerlendirdi. Son karar senin", "The model's pick: it judged each item by its path and use. The final call is yours", "Выбор модели: каждый объект оценён по пути и использованию. Последнее слово за вами")
         case .custom: L("Elle yapılmış seçim", "Manual selection", "Выбрано вручную")
         }
     }
@@ -126,7 +128,22 @@ enum CleanupPreset: String, CaseIterable, Identifiable {
             if item.inUse || item.sensitive || item.isAppleCache || item.category == .largeFiles { return false }
             if item.category == .downloads { return item.defaultSelected }
             return true
+        // The store decides with the model's verdicts (CleanupStore.includes); without one, fall back to Balanced.
+        case .ai: return item.defaultSelected
         case .custom: return false
+        }
+    }
+}
+
+/// Normal scan: the rules alone. AI scan: the rules find the candidates, then the model judges them and makes the
+/// first selection.
+enum ScanMode: String, CaseIterable, Identifiable {
+    case normal, ai
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .normal: L("Normal tarama", "Normal scan", "Обычное сканирование")
+        case .ai: L("Yapay zekâ taraması", "AI scan", "ИИ-сканирование")
         }
     }
 }
