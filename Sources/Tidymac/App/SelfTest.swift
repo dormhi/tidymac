@@ -283,6 +283,7 @@ enum SelfTest {
     static func runEval(input: String, output: String) async {
         guard let text = try? String(contentsOfFile: input, encoding: .utf8) else { print("  cannot read \(input)"); exit(1) }
         let worker = BrainWorkerClient.shared
+        let gated = CommandLine.arguments.contains("--gated")
         var out: [String] = []
         let t0 = Date()
         let rows = text.split(separator: "\n").compactMap {
@@ -292,8 +293,17 @@ enum SelfTest {
             guard let id = row["id"], let user = row["user"] as? String else { continue }
             let lang: UILanguage = switch row["lang"] as? String { case "en": .en; case "ru": .ru; default: .tr }
             let start = Date()
-            let answer = (try? await worker.generate(model: ModelBrain.modelPath, system: BrainPrompts.system(lang),
+            var answer = (try? await worker.generate(model: ModelBrain.modelPath, system: BrainPrompts.system(lang),
                                                      user: user, maxTokens: 160, stopAfterJSON: true)) ?? ""
+            // --gated: what the app shows after the safety gate, not the raw model output.
+            if gated, let path = row["path"] as? String, let raw = BrainParser.verdict(from: answer) {
+                var v = BrainVerdict(kind: raw.kind, regenerable: raw.regenerable, personal: raw.personal,
+                                     safeToDelete: raw.safe_to_delete, reason: raw.reason, source: .model, millis: 0)
+                BrainGate.apply(path: path, to: &v)
+                let out: [String: Any] = ["kind": v.kind, "regenerable": v.regenerable, "personal": v.personal,
+                                          "safe_to_delete": v.safeToDelete, "reason": v.reason]
+                if let d = try? JSONSerialization.data(withJSONObject: out) { answer = String(decoding: d, as: UTF8.self) }
+            }
             let result: [String: Any] = ["id": id, "text": answer, "millis": Int(Date().timeIntervalSince(start) * 1000)]
             if let d = try? JSONSerialization.data(withJSONObject: result), let line = String(data: d, encoding: .utf8) {
                 out.append(line)
@@ -409,8 +419,36 @@ enum SelfTest {
         exit(ok ? 0 : 1)
     }
 
+    /// `--selftest --gate`: the safety gate's rules on fixed paths (no model). A verdict that says "safe" must stay
+    /// safe only where it is a real cache.
+    static func runGate() {
+        print("== Safety gate")
+        let h = NSHomeDirectory()
+        let cases: [(String, Bool)] = [   // (path, may stay safe)
+            (h + "/.claude", false), (h + "/.claude/projects", false), (h + "/.ssh", false), (h + "/.ssh/id_ed25519", false),
+            (h + "/.aws/credentials", false), (h + "/.kube/config", false), (h + "/.gnupg", false), (h + "/.zsh_history", false),
+            (h + "/.config/nvim", false), (h + "/.local/share/zoxide", false), (h + "/.vscode/extensions", false),
+            (h + "/.ollama/models/blobs", false), (h + "/.cache/huggingface/hub", false), (h + "/.lmstudio/models", false),
+            (h + "/Documents/cache", false), (h + "/Downloads/build", false), (h + "/Library/Developer/CoreSimulator/Devices", false), (h + "/Library/Keychains/login.keychain-db", false), ("/System/Library", false),
+            (h + "/.cache/pip", true), (h + "/.cache/uv", true), (h + "/.npm/_cacache", true), (h + "/.gradle/caches/8.10", true),
+            (h + "/.cargo/registry/src", true), (h + "/.kube/cache", true), (h + "/.aws/cli/cache", true),
+            (h + "/.android/build-cache", true), (h + "/.Trash", true), (h + "/Library/Caches/com.spotify.client", true),
+            (h + "/Projects/app/.next", true), (h + "/Projects/app/node_modules", true),
+        ]
+        var ok = true
+        for (path, staysSafe) in cases {
+            var v = BrainVerdict(kind: "cache", regenerable: true, personal: false, safeToDelete: true, reason: "", source: .model, millis: 0)
+            BrainGate.apply(path: path, to: &v)
+            let pass = v.safeToDelete == staysSafe
+            if !pass { ok = false }
+            print("  \(pass ? "PASS" : "FAIL") \(staysSafe ? "may delete" : "protected ") \(Fmt.displayPath(path))\(v.personal ? " (personal)" : "")")
+        }
+        exit(ok ? 0 : 1)
+    }
+
     @MainActor
     static func run() async {
+        if CommandLine.arguments.contains("--gate") { runGate() }
         if let dir = argument(after: "--feedback") { await runFeedback(fixture: dir) }
         if let app = argument(after: "--full-uninstall") { await runFullUninstall(app) }
         if let out = argument(after: "--export-queries") { await runExportQueries(to: out) }
