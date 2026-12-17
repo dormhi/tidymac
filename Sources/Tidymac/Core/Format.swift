@@ -104,6 +104,7 @@ enum Prefs {
     // Temizlik
     static let exclusions = "exclusions"
     static let cleanupPreset = "cleanupPreset"
+    static let scanMode = "scanMode"
     static let deleteToTrash = "deleteToTrash"
     static let largeFileMinMB = "largeFileMinMB"
     static let oldFileDays = "oldFileDays"

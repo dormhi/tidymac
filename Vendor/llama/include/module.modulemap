@@ -1,0 +1,4 @@
+module CLlama [system] {
+    header "llama.h"
+    export *
+}
