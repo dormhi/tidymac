@@ -94,8 +94,59 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `--selftest --fill`: FillTracker's folder sizes with an unreadable (chmod 000) and a skipped folder in the tree.
+    /// Each folder must get exactly its own size; then the real home folder is measured once.
+    @MainActor
+    static func runFill() async {
+        print("== Fill tracker")
+        let fm = FileManager.default
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("tidymac-filltest-\(getpid())")
+        let mb = 1_048_576
+        let layout: [(String, Int)] = [("a", 30), ("locked", 20), ("skipme", 40), ("nest/inner", 15), ("z", 25), ("y", 12)]
+        for (dir, size) in layout {
+            let d = (root as NSString).appendingPathComponent(dir)
+            try? fm.createDirectory(atPath: d, withIntermediateDirectories: true)
+            fm.createFile(atPath: d + "/data.bin", contents: Data(repeating: 1, count: size * mb))
+        }
+        let locked = root + "/locked"
+        chmod(locked, 0)
+        defer {
+            chmod(locked, 0o755)
+            try? fm.removeItem(atPath: root)
+        }
+        var out: [String: Int64] = [:]
+        FillTracker.walk(root, maxDepth: 3, skip: [root + "/skipme"], keepAbove: 10_000_000, into: &out)
+        let expected: [String: Int] = ["a": 30, "nest": 15, "nest/inner": 15, "z": 25, "y": 12]
+        var ok = true
+        for (rel, want) in expected.sorted(by: { $0.key < $1.key }) {
+            let got = Int((out[root + "/" + rel] ?? 0) / Int64(mb))
+            let pass = abs(got - want) <= 1
+            ok = ok && pass
+            print("  \(pass ? "ok  " : "FAIL") \(rel): \(got) MB (want \(want))")
+        }
+        for rel in ["locked", "skipme"] where out[root + "/" + rel] != nil {
+            ok = false
+            print("  FAIL \(rel) should not be recorded, got \(Fmt.bytes(out[root + "/" + rel]!))")
+        }
+        if out.count != expected.count {
+            ok = false
+            print("  FAIL recorded \(out.count) folders, want \(expected.count): \(out.keys.sorted())")
+        }
+        print("  tree test: \(ok ? "PASS" : "FAIL")")
+
+        let t = Date()
+        let real = await Task.detached { FillTracker.measure() }.value
+        let home = NSHomeDirectory()
+        print(String(format: "  home measured in %.1f s, %d folders", Date().timeIntervalSince(t), real.count))
+        for rel in ["Library", "Library/Caches", "Library/Application Support", "Library/Caches/FamilyCircle"] {
+            print("  ~/\(rel): \(real[home + "/" + rel].map { Fmt.bytes($0) } ?? "not recorded (<10 MB)")")
+        }
+        exit(ok ? 0 : 1)
+    }
+
     @MainActor
     static func run() async {
+        if CommandLine.arguments.contains("--fill") { await runFill() }
         if CommandLine.arguments.contains("--smart") { await runSmart() }
         let m = MemoryReader.read()
         print("== Bellek")

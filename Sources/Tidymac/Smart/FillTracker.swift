@@ -4,6 +4,10 @@ import Darwin
 /// "Son temizlikten bu yana ne doldu?": temizlik bitince klasör boyutlarının fotoğrafı çekilir,
 /// sonra bugünkü boyutlarla karşılaştırılır. Akıllı Temizlik modelinden tamamen bağımsızdır.
 struct FillSnapshot: Codable {
+    /// Baselines without this field (or older) were measured by the walker that misattributed folder sizes
+    /// (fixed in 2.0.4); they are discarded and measured again.
+    static let currentVersion = 2
+    var version: Int? = FillSnapshot.currentVersion
     var date: Double
     var free: Int64
     /// Mutlak yol → bayt (ev klasöründe 3 seviyeye kadar, /Applications'ta 1 seviye; 10 MB altı tutulmaz)
@@ -34,27 +38,47 @@ enum FillTracker {
     /// Tek geçişte klasör boyutları. Arka planda çalışır; ev klasörü için onlarca saniye sürebilir.
     static func measure() -> [String: Int64] {
         var out: [String: Int64] = [:]
-        walk(NSHomeDirectory(), maxDepth: 3, into: &out)
-        walk("/Applications", maxDepth: 1, into: &out)
+        walk(NSHomeDirectory(), maxDepth: 3, skip: skip, into: &out)
+        walk("/Applications", maxDepth: 1, skip: skip, into: &out)
         return out
     }
 
-    private static func walk(_ root: String, maxDepth: Int, into out: inout [String: Int64]) {
-        let skipSet = skip
-        var stack: [(path: String, level: Int, size: Int64)] = []
+    /// Folder sizes under `root`, down to `maxDepth` levels, keeping those of at least `keepAbove` bytes.
+    ///
+    /// Every folder fts enters (FTS_D) gets a frame on the stack, and fts closes each one exactly once:
+    /// - with FTS_DP after its contents;
+    /// - with FTS_DP right away when it is skipped (FTS_SKIP);
+    /// - with FTS_DNR / FTS_ERR instead of FTS_DP when it can't be read (TCC-protected, chmod 000).
+    /// Before 2.0.4 the walker pushed no frame for skipped folders and didn't close unreadable ones, so every later
+    /// pop was one level off and sizes landed on the wrong folders (a 639-byte cache folder showed as 22 GB).
+    static func walk(_ root: String, maxDepth: Int, skip skipSet: Set<String>, keepAbove: Int64 = keepAbove,
+                     into out: inout [String: Int64]) {
+        var stack: [(path: String, level: Int, size: Int64, skipped: Bool)] = []
         var seen = Set<UInt64>()
+        func close(_ top: (path: String, level: Int, size: Int64, skipped: Bool)) {
+            guard !top.skipped else { return }
+            if top.level >= 1, top.level <= maxDepth, top.size >= keepAbove { out[top.path] = top.size }
+            if !stack.isEmpty { stack[stack.count - 1].size += top.size }
+        }
         FTSWalker.walkSkipping(root) { ent in
             let info = Int32(ent.pointee.fts_info)
             let level = Int(ent.pointee.fts_level)
             switch info {
             case FTS_D:
                 let path = String(cString: ent.pointee.fts_path)
-                if skipSet.contains(path) { return .skip }
-                stack.append((path, level, 0))
+                let skipped = skipSet.contains(path)
+                stack.append((path, level, 0, skipped))
+                if skipped { return .skip }
             case FTS_DP:
                 guard let top = stack.popLast() else { break }
-                if top.level >= 1, top.level <= maxDepth, top.size >= keepAbove { out[top.path] = top.size }
-                if !stack.isEmpty { stack[stack.count - 1].size += top.size }
+                close(top)
+            case FTS_DNR, FTS_ERR:
+                // A folder that couldn't be read ends here instead of at FTS_DP. An error on a file (a level below
+                // the open folder) leaves the stack alone.
+                if let top = stack.last, top.level == level {
+                    stack.removeLast()
+                    close(top)
+                }
             case FTS_F, FTS_SL, FTS_DEFAULT:
                 if let st = ent.pointee.fts_statp, st.pointee.st_nlink > 1, info == FTS_F,
                    !seen.insert(st.pointee.st_ino).inserted { break }
@@ -95,9 +119,13 @@ enum FillTracker {
     }
 
     static func load() -> FillSnapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(FillSnapshot.self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              let snap = try? JSONDecoder().decode(FillSnapshot.self, from: data),
+              snap.version == FillSnapshot.currentVersion else { return nil }
+        return snap
     }
+
+    static var hasSavedBaseline: Bool { FileManager.default.fileExists(atPath: url.path) }
 
     static func save(_ s: FillSnapshot) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -115,7 +143,13 @@ final class FillStore: ObservableObject {
     @Published private(set) var measuredAt: Date?
     private var pendingCapture: Task<Void, Never>?
 
-    init() { baseline = FillTracker.load() }
+    init() {
+        baseline = FillTracker.load()
+        // A baseline saved before 2.0.4 holds misattributed sizes: measure a fresh one in the background instead.
+        if baseline == nil, FillTracker.hasSavedBaseline {
+            Task { await captureBaseline() }
+        }
+    }
 
     var baselineDate: Date? { baseline.map { Date(timeIntervalSince1970: $0.date) } }
 
