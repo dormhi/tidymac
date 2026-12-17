@@ -122,7 +122,9 @@ enum BrainGate {
     static let systemPrefixes = ["/System", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/db",
                                  "/private/var/vm", "/Library/Apple", "/Library/Extensions", "/Library/Keychains"]
     static let homeSystem = ["Library/Keychains", "Library/Preferences", "Library/Mail", "Library/Accounts",
-                             "Library/Application Support/com.apple.TCC"]
+                             "Library/Application Support/com.apple.TCC",
+                             // Simulator devices hold the apps and data installed in them; v1 called them a cache.
+                             "Library/Developer/CoreSimulator/Devices"]
     static let homePersonal = ["Documents", "Desktop", "Pictures", "Movies", "Music", "Library/Mobile Documents",
                                "Library/Messages", "Library/Application Support/MobileSync",
                                "Library/Containers/com.apple.mail", "Library/Photos"]
@@ -132,8 +134,42 @@ enum BrainGate {
             || homeSystem.contains { under(path, home + "/" + $0) }
     }
 
+    /// Keys, credentials and shell history in the home folder: personal, never deletable.
+    static let homeSecrets = [".ssh", ".gnupg", ".aws", ".kube", ".azure", ".netrc", ".password-store", ".docker/config.json",
+                              ".config/gh", ".config/gcloud", ".npmrc", ".pypirc", ".gitconfig", ".git-credentials",
+                              ".zsh_history", ".bash_history", ".python_history", ".node_repl_history", ".psql_history",
+                              ".mysql_history", ".lesshst", ".viminfo"]
+    /// Local AI models: the user downloaded them on purpose (often many GB); personal, never deletable.
+    static let homeModels = [".ollama", ".lmstudio", ".cache/huggingface", ".cache/lm-studio", ".cache/torch",
+                             ".cache/whisper", ".cache/gpt4all", ".cache/llama.cpp"]
+    /// Real caches inside home dot-folders (the same places Cleanup's rules list). Everything else under `~/.x`,
+    /// `~/.config` or `~/.local` is a tool's settings or data: model v1 called all of them "cache" (~/.claude,
+    /// ~/.ssh, ~/.cursor), so the gate never lets those be deletable.
+    static let homeDotCaches = [".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", ".tnpm/_cacache", ".pnpm-store",
+                                ".yarn/berry/cache", ".bun/install/cache", ".gradle/caches", ".gradle/wrapper/dists",
+                                ".m2/repository", ".ivy2/cache", ".sbt/boot", ".cargo/registry", ".cargo/git",
+                                ".rustup/downloads", ".gem/specs", ".bundle/cache", ".composer/cache", ".pyenv/cache",
+                                ".rbenv/cache", ".pub-cache", ".android/cache", ".android/build-cache", ".node-gyp",
+                                ".parcel-cache", ".turbo/cache", ".vite/cache", ".expo/android-apk-cache",
+                                ".expo/ios-simulator-app-cache", ".expo/native-modules-cache", ".expo/versions-cache",
+                                ".docker/buildx/cache", ".kube/cache", ".aws/cli/cache", ".oh-my-zsh/cache", ".deno/cache"]
+
     static func isPersonal(_ path: String) -> Bool {
         homePersonal.contains { under(path, home + "/" + $0) }
+            || homeModels.contains { under(path, home + "/" + $0) }
+            || (homeSecrets.contains { under(path, home + "/" + $0) } && !isHomeDotCache(path))
+    }
+
+    /// A tool's settings or data in a home dot-folder (~/.claude, ~/.config/nvim, ~/.local/share/x), not a known cache.
+    static func isHomeConfig(_ path: String) -> Bool {
+        guard path.hasPrefix(home + "/.") else { return false }
+        let first = path.dropFirst(home.count + 1).split(separator: "/").first.map(String.init) ?? ""
+        guard first.count > 1, first != ".Trash" else { return false }
+        return !isHomeDotCache(path)
+    }
+
+    static func isHomeDotCache(_ path: String) -> Bool {
+        homeDotCaches.contains { under(path, home + "/" + $0) } && !homeModels.contains { under(path, home + "/" + $0) }
     }
 
     private static func under(_ path: String, _ root: String) -> Bool { path == root || path.hasPrefix(root + "/") }
@@ -142,8 +178,14 @@ enum BrainGate {
         let expanded = (path as NSString).expandingTildeInPath
         let personal = isPersonal(expanded)
         let system = isSystem(expanded)
+        let config = isHomeConfig(expanded)
+        // In Downloads only an installer may be deletable (and only with the "is installed" note the model needs);
+        // v1 judged a folder named "build" there by its name.
+        let downloadsNonInstaller = under(expanded, home + "/Downloads") && expanded != home + "/Downloads"
+            && v.kind != "installer"
+        if downloadsNonInstaller { v.personal = true }
         if personal { v.personal = true }
-        if (personal || system || v.personal || v.kind == "system" || v.kind == "personal") && v.safeToDelete {
+        if (personal || system || config || downloadsNonInstaller || v.personal || v.kind == "system" || v.kind == "personal") && v.safeToDelete {
             v.safeToDelete = false
             v.source = .gate
         }

@@ -31,6 +31,7 @@ enum AIFeedback {
         var ownerRunning = false
         var personalPath = false
         var systemPath = false
+        var homeConfig = false
 
         var personalShare: Double { files > 0 ? Double(personalFiles) / Double(files) : 0 }
     }
@@ -83,6 +84,10 @@ enum AIFeedback {
         } else if facts.systemPath {
             blocker = L("Bu bir macOS konumu; güvenlik kuralı gereği silinebilir sayılmaz.", "This is a macOS location; the safety rules never treat it as deletable.",
                         "Это расположение macOS; по правилам безопасности оно не считается удаляемым.")
+        } else if facts.homeConfig {
+            blocker = L("Bu bir aracın ayar ya da veri klasörü (anahtarlar, eklentiler, geçmiş olabilir), önbellek değil; güvenlik kuralı gereği silinebilir sayılmaz.",
+                        "This is a tool's settings or data folder (it may hold keys, extensions or history), not a cache; the safety rules never treat it as deletable.",
+                        "Это папка настроек или данных программы (там могут быть ключи, расширения, история), а не кэш; по правилам безопасности она не считается удаляемой.")
         } else if facts.personalPath {
             blocker = L("Bu kişisel dosyaların durduğu bir yer; güvenlik kuralı gereği seçmeyi sana bırakıyorum.", "This is where your own files live; by the safety rules, selecting it stays with you.",
                         "Здесь хранятся ваши личные файлы; по правилам безопасности выбор остаётся за вами.")
@@ -185,6 +190,7 @@ enum AIFeedback {
         f.inUse = inUse
         f.personalPath = BrainGate.isPersonal(full)
         f.systemPath = BrainGate.isSystem(full)
+        f.homeConfig = BrainGate.isHomeConfig(full)
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: full, isDirectory: &isDir) else { f.exists = false; return f }
         f.days = Fmt.days(since: lastUsed ?? (try? fm.attributesOfItem(atPath: full))?[.modificationDate] as? Date)
