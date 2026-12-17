@@ -154,6 +154,8 @@ enum BrainGate {
 
 enum BrainStorage {
     static var dir: URL {
+        // Tests write their feedback here instead of the user's real memory and log.
+        if let d = ProcessInfo.processInfo.environment["TIDY_BRAIN_DIR"] { return URL(fileURLWithPath: d, isDirectory: true) }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
         return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.tidymac.app", isDirectory: true)

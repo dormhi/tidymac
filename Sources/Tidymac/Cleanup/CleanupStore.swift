@@ -164,6 +164,9 @@ final class CleanupStore: ObservableObject {
     /// Verdicts already computed, keyed by item id + the context the model saw + language, so a rescan after a
     /// cleanup doesn't ask the model again about unchanged items.
     private var aiCache: [String: BrainVerdict] = [:]
+    /// Geri bildirim: modelin tekrar kontrolünün sonucu (öğe kimliği → sonuç) ve sürenler.
+    @Published private(set) var feedbackResults: [String: AIFeedback.Outcome] = [:]
+    @Published private(set) var feedbackBusy: Set<String> = []
     /// The model reviews at most this many items per scan, largest first; the rest keep the Balanced rules.
     static let aiReviewLimit = 80
 
@@ -422,7 +425,8 @@ final class CleanupStore: ObservableObject {
             let key = "\(item.id)|\(query.context ?? "")|\(language)"
             if let cached = aiCache[key] {
                 verdicts[item.id] = cached
-            } else if let v = await ModelBrain.shared.classify(query, language: language) {
+            } else if var v = await ModelBrain.shared.classify(query, language: language) {
+                if let path = item.urls.first?.path { AIFeedback.applyMemory(path: path, to: &v) }
                 verdicts[item.id] = v
                 aiCache[key] = v
             }
@@ -432,6 +436,32 @@ final class CleanupStore: ObservableObject {
         rebuildSummary()
         aiProgress = nil
         apply(.ai)
+    }
+
+    /// Modelin kararı belirsiz mi: kurallarla (Dengeli) aynı fikirde değil ya da güvenlik kuralı değiştirdi. Sarı ünlem.
+    func isUncertain(_ item: CleanupItem) -> Bool {
+        guard let v = aiVerdicts[item.id], feedbackResults[item.id] == nil else { return false }
+        // Açık bir uygulamanın öğesini korumak kesin doğru: orada ünlem gürültü olur.
+        if item.inUse && !v.safeToDelete { return false }
+        return v.source == .gate || v.safeToDelete != CleanupPreset.balanced.includes(item)
+    }
+
+    /// Kullanıcının geri bildirimi: model tekrar bakar; sonuca göre karar ve (YZ kipinde) seçim güncellenir.
+    func sendFeedback(_ item: CleanupItem, claim: AIFeedback.Claim, note: String) async {
+        guard !feedbackBusy.contains(item.id) else { return }
+        feedbackBusy.insert(item.id)
+        defer { feedbackBusy.remove(item.id) }
+        let path = item.urls.first?.path ?? item.detail
+        guard let out = await AIFeedback.recheck(path: path, inUse: item.inUse, lastUsed: item.lastUsed,
+                                                  previous: aiVerdicts[item.id], claim: claim, note: note,
+                                                  language: Lang.current) else { return }
+        feedbackResults[item.id] = out
+        aiVerdicts[item.id] = out.verdict
+        aiCache = aiCache.filter { !$0.key.hasPrefix(item.id + "|") }
+        rebuildSummary()
+        if preset == .ai {
+            if includes(.ai, item) { selected.insert(item.id) } else { selected.remove(item.id) }
+        }
     }
 
     /// Öğe başlıkları ve notları tarama anında o dille yazılır. Dil değişince yeniden tarar,

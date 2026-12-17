@@ -348,7 +348,13 @@ private struct FileRow: View {
                 HStack(spacing: 5) {
                     Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
                     if file.needsAdmin { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.orange) }
-                    if let v = store.verdicts[file.id] { aiBadge(v) }
+                    if let v = store.verdicts[file.id] {
+                        aiBadge(v)
+                        AIFeedbackButton(verdict: v, uncertain: store.isUncertain(file), result: store.feedbackResults[file.id],
+                                         busy: store.feedbackBusy.contains(file.id)) { claim, note in
+                            Task { await store.sendFeedback(file, claim: claim, note: note) }
+                        }
+                    }
                     if file.match == .name { Badge(text: L("Ad eşleşmesi", "Name match", "Совпадение по имени"), color: .orange) }
                     if file.match == .team { Badge(text: L("Aynı geliştirici", "Same developer", "Тот же разработчик"), color: .secondary) }
                 }

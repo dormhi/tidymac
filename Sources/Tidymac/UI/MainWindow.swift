@@ -260,8 +260,8 @@ struct PageHeader<Trailing: View>: View {
         // Sade başlık: Apple'ın Ayarlar/Müzik başlıkları gibi büyük yazı, renkli ikon yok.
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 26, weight: .bold))
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 26, weight: .bold)).lineLimit(1)
+                Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
             trailing

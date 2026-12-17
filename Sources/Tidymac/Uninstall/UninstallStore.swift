@@ -19,6 +19,8 @@ final class UninstallStore: ObservableObject {
     @Published private(set) var fullProgress: FullProgress?
     @Published private(set) var fullDone: Set<String> = []
     @Published private(set) var modelReady = false
+    @Published private(set) var feedbackResults: [String: AIFeedback.Outcome] = [:]
+    @Published private(set) var feedbackBusy: Set<String> = []
 
     struct FullProgress: Equatable {
         var done = 0
@@ -103,6 +105,7 @@ final class UninstallStore: ObservableObject {
         files = []
         checked = []
         verdicts = [:]
+        feedbackResults = [:]
         loadingFiles = true
         let app = selectedApp
         let orphan = selectedOrphan
@@ -148,6 +151,7 @@ final class UninstallStore: ObservableObject {
             let q = BrainQuery(path: Fmt.displayPath(f.path), context: AIReview.context(for: f, appName: app.name, language: lang))
             if let v = await ModelBrain.shared.classify(q, language: lang), selection == sel {
                 var v = v
+                AIFeedback.applyMemory(path: f.path, to: &v)
                 v.reason = Self.uninstallReason(v, appName: app.name)
                 verdicts[f.id] = v
                 if Self.modelMaySelect(f, v) { checked.insert(f.id) }
@@ -185,6 +189,23 @@ final class UninstallStore: ObservableObject {
                  "Собственные данные \(appName) (настройки, аккаунт, загруженное); после удаления не вернуть. Удаляйте, если больше не будете пользоваться приложением.")
     }
 
+    /// Belirsiz karar (sarı ünlem): model silinebilir dedi ama seçilmedi, ya da güvenlik kuralı kararı değiştirdi.
+    func isUncertain(_ f: AppFile) -> Bool {
+        guard let v = verdicts[f.id], feedbackResults[f.id] == nil else { return false }
+        return v.source == .gate || (v.safeToDelete != checked.contains(f.id))
+    }
+
+    func sendFeedback(_ f: AppFile, claim: AIFeedback.Claim, note: String) async {
+        guard !feedbackBusy.contains(f.id) else { return }
+        feedbackBusy.insert(f.id)
+        defer { feedbackBusy.remove(f.id) }
+        guard let out = await AIFeedback.recheck(path: f.path, inUse: false, lastUsed: f.modified, previous: verdicts[f.id],
+                                                  claim: claim, note: note, language: Lang.current) else { return }
+        feedbackResults[f.id] = out
+        verdicts[f.id] = out.verdict
+        if claim == .keep { checked.remove(f.id) } else if out.agrees { checked.insert(f.id) }
+    }
+
     func toggle(_ f: AppFile) {
         if checked.contains(f.id) { checked.remove(f.id) } else { checked.insert(f.id) }
     }
@@ -216,6 +237,7 @@ final class UninstallStore: ObservableObject {
         files = []
         checked = []
         verdicts = [:]
+        feedbackResults = [:]
         await load()
         progressCard = nil
         onRemoved?()

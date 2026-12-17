@@ -20,34 +20,10 @@ struct CleanupView: View {
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: L("Detaylı Temizlik", "Detailed Cleanup", "Подробная очистка"), subtitle: subtitle, symbol: "sparkles", color: .green) {
-                HStack {
-                    Picker("", selection: Binding(get: { cleanup.scanMode },
-                                                  set: { m in Task { await cleanup.setScanMode(m) } })) {
-                        ForEach(ScanMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .disabled(cleanup.isBusy || !cleanup.isAIAvailable)
-                    .help(cleanup.isAIAvailable
-                          ? L("Yapay zekâ taramasında model bulunan öğeleri tek tek değerlendirir ve ilk seçimi yapar", "In the AI scan the model judges each item found and makes the first selection", "При ИИ-сканировании модель оценивает каждый найденный объект и делает первый выбор")
-                          : L("Bu derlemede yapay zekâ modeli yok", "This build has no AI model", "В этой сборке нет ИИ-модели"))
-
-                    Button {
-                        Task { await cleanup.scanAll() }
-                    } label: {
-                        Label(L("Yeniden Tara", "Rescan", "Сканировать снова"), systemImage: "arrow.clockwise")
-                    }
-                    .disabled(cleanup.isBusy)
-
-                    Button {
-                        confirm = true
-                    } label: {
-                        Label(L("\(toTrash ? "Çöpe Taşı" : "Temizle") (\(Fmt.bytes(cleanup.selectedSize)))", "\(toTrash ? "Move to Trash" : "Clean") (\(Fmt.bytes(cleanup.selectedSize)))", "\(toTrash ? "В Корзину" : "Очистить") (\(Fmt.bytes(cleanup.selectedSize)))"),
-                              systemImage: toTrash ? "trash" : "trash.slash")
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(cleanup.selectedCount == 0 || cleanup.isBusy)
+                // Dar pencerede yazılar kesilmesin: önce tam hali, sığmazsa "Yeniden Tara" yalnızca simge olur.
+                ViewThatFits(in: .horizontal) {
+                    headerButtons(compact: false)
+                    headerButtons(compact: true)
                 }
             }
             if let p = cleanup.aiProgress { aiProgressBar(p) }
@@ -168,7 +144,47 @@ struct CleanupView: View {
         .padding(.bottom, 10)
     }
 
+    @ViewBuilder private func headerButtons(compact: Bool) -> some View {
+        HStack {
+            Picker("", selection: Binding(get: { cleanup.scanMode },
+                                          set: { m in Task { await cleanup.setScanMode(m) } })) {
+                ForEach(ScanMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .disabled(cleanup.isBusy || !cleanup.isAIAvailable)
+            .help(cleanup.isAIAvailable
+                  ? L("Yapay zekâ taramasında model bulunan öğeleri tek tek değerlendirir ve ilk seçimi yapar", "In the AI scan the model judges each item found and makes the first selection", "При ИИ-сканировании модель оценивает каждый найденный объект и делает первый выбор")
+                  : L("Bu derlemede yapay zekâ modeli yok", "This build has no AI model", "В этой сборке нет ИИ-модели"))
+
+            Button {
+                Task { await cleanup.scanAll() }
+            } label: {
+                if compact {
+                    Label(L("Yeniden Tara", "Rescan", "Сканировать снова"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                } else {
+                    Label(L("Yeniden Tara", "Rescan", "Сканировать снова"), systemImage: "arrow.clockwise")
+                }
+            }
+            .fixedSize()
+            .help(L("Yeniden Tara", "Rescan", "Сканировать снова"))
+            .disabled(cleanup.isBusy)
+
+            Button {
+                confirm = true
+            } label: {
+                Label(L("\(toTrash ? "Çöpe Taşı" : "Temizle") (\(Fmt.bytes(cleanup.selectedSize)))", "\(toTrash ? "Move to Trash" : "Clean") (\(Fmt.bytes(cleanup.selectedSize)))", "\(toTrash ? "В Корзину" : "Очистить") (\(Fmt.bytes(cleanup.selectedSize)))"),
+                      systemImage: toTrash ? "trash" : "trash.slash")
+            }
+            .buttonStyle(.glassProminent)
+            .fixedSize()
+            .disabled(cleanup.selectedCount == 0 || cleanup.isBusy)
+        }
+    }
+
     private var presetBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
             Text(L("Kip", "Preset", "Режим")).foregroundStyle(.secondary)
             Picker("", selection: Binding(get: { cleanup.preset }, set: { cleanup.apply($0) })) {
@@ -182,17 +198,19 @@ struct CleanupView: View {
             .labelsHidden()
             // Sabit genişlik yok: uzun dillerde (Rusça) etiketler sığmayıp yanındaki metne biniyordu.
             .fixedSize()
-            Text(cleanup.preset.help)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
             Spacer()
             Picker(L("Silme", "Delete", "Удаление"), selection: $toTrash) {
                 Text(L("Kalıcı sil", "Delete permanently", "Удалить навсегда")).tag(false)
                 Text(L("Çöp Kutusuna taşı", "Move to Trash", "Переместить в Корзину")).tag(true)
             }
-            .frame(width: 210)
+            .fixedSize()
             .help(L("Çöp Kutusuna taşınanlar geri alınabilir ama yer açmaz", "Items moved to the Trash can be restored but don't free space", "Перемещённое в Корзину можно восстановить, но место не освобождается"))
+        }
+        // Kipin açıklaması kendi satırında: yanındaki seçicilere binip kesilmesin.
+        Text(cleanup.preset.help)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
@@ -403,6 +421,9 @@ struct CleanupView: View {
         CleanupItemRow(
             item: item, state: cleanup.checkState(item), verdict: cleanup.aiVerdicts[item.id],
             aiSelects: cleanup.includes(.ai, item),
+            uncertain: cleanup.isUncertain(item), feedback: cleanup.feedbackResults[item.id],
+            feedbackBusy: cleanup.feedbackBusy.contains(item.id),
+            sendFeedback: { claim, note in Task { await cleanup.sendFeedback(item, claim: claim, note: note) } },
             expandable: cleanup.canExpand(item), isOpen: isOpen,
             toggle: { cleanup.toggle(item) },
             toggleOpen: {
@@ -425,6 +446,7 @@ struct CleanupView: View {
                 ForEach(subs) { sub in
                     CleanupItemRow(item: sub, state: cleanup.checkState(sub) == .on || cleanup.selected.contains(item.id) ? .on : .off,
                                    verdict: nil, aiSelects: false,
+                                   uncertain: false, feedback: nil, feedbackBusy: false, sendFeedback: { _, _ in },
                                    expandable: false, isOpen: false,
                                    toggle: { cleanup.toggle(sub) }, toggleOpen: {},
                                    exclude: { cleanup.exclude(path: $0) })
@@ -442,6 +464,10 @@ private struct CleanupItemRow: View {
     let verdict: BrainVerdict?
     /// Whether the AI preset selects the item. False with a "delete" verdict means the safety rules held it back.
     let aiSelects: Bool
+    let uncertain: Bool
+    let feedback: AIFeedback.Outcome?
+    let feedbackBusy: Bool
+    let sendFeedback: (AIFeedback.Claim, String) -> Void
     let expandable: Bool
     let isOpen: Bool
     let toggle: () -> Void
@@ -483,7 +509,10 @@ private struct CleanupItemRow: View {
                     Text(item.title).lineLimit(1).truncationMode(.middle)
                     if item.autoEligible { Badge(text: L("Otomatik", "Auto", "Авто"), color: .green, symbol: "bolt.fill") }
                     if let note = item.note { Badge(text: note, color: item.inUse ? .red : .orange) }
-                    if let verdict { aiBadge(verdict) }
+                    if let verdict {
+                        aiBadge(verdict)
+                        AIFeedbackButton(verdict: verdict, uncertain: uncertain, result: feedback, busy: feedbackBusy, send: sendFeedback)
+                    }
                 }
                 if item.parentID == nil {
                     Text(item.detail)

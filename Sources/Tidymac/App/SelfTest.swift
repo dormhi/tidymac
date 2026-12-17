@@ -353,8 +353,65 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `--selftest --feedback <fixture dir>`: the feedback re-check on real paths (read only) plus a fixture folder of
+    /// videos named like a cache. Run with TIDY_BRAIN_DIR set so the user's feedback memory and log stay untouched.
+    @MainActor
+    static func runFeedback(fixture: String) async {
+        let mb = { (b: UInt64) in Double(b) / 1_048_576 }
+        print("== AI feedback re-check")
+        guard ProcessInfo.processInfo.environment["TIDY_BRAIN_DIR"] != nil else { print("  set TIDY_BRAIN_DIR first"); exit(1) }
+        await BrainWorkerClient.shared.setIdleSeconds(3)
+        let fm = FileManager.default
+        let videos = fixture + "/SomeApp/Cache"
+        try? fm.createDirectory(atPath: videos, withIntermediateDirectories: true)
+        for i in 1...5 { fm.createFile(atPath: videos + "/clip\(i).mp4", contents: Data(count: 1024)) }
+        let h = NSHomeDirectory()
+        let cases: [(String, AIFeedback.Claim, Bool, String)] = [
+            (h + "/Library/Caches/com.spotify.client", .deletable, true, "cache, app closed"),
+            (h + "/Library/Caches/com.anthropic.claudefordesktop", .deletable, false, "cache, app running"),
+            (h + "/Downloads/kick clip", .deletable, false, "personal folder"),
+            (h + "/Library/Application Support/Spotify", .deletable, true, "app data, user done with the app"),
+            (videos, .deletable, false, "videos in a cache-like folder"),
+            (h + "/.vscode", .keep, true, "user keeps extensions"),
+            (h + "/Library/Logs/Claude", .keep, true, "user keeps logs the model calls deletable"),
+        ]
+        var peakApp = MemoryFootprint.current(), peakHelper: UInt64 = 0
+        let sampler = Task { @MainActor in
+            while !Task.isCancelled {
+                peakApp = max(peakApp, MemoryFootprint.current())
+                if let pid = await BrainWorkerClient.shared.helperPID, let f = MemoryFootprint.of(pid) { peakHelper = max(peakHelper, f) }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        var ok = true
+        for (path, claim, expectAgree, label) in cases {
+            guard fm.fileExists(atPath: path) else { print("  skip (missing): \(Fmt.displayPath(path))"); continue }
+            let running = NSWorkspace.shared.runningApplications.contains { path.lowercased().contains(($0.bundleIdentifier ?? "#").lowercased()) }
+            guard let out = await AIFeedback.recheck(path: path, inUse: running, lastUsed: nil, previous: nil, claim: claim,
+                                                      note: "test", language: Lang.current) else { print("  no answer: \(path)"); ok = false; continue }
+            let pass = out.agrees == expectAgree && !(out.verdict.safeToDelete && (BrainGate.isPersonal(path) || BrainGate.isSystem(path)))
+            if !pass { ok = false }
+            print("  \(pass ? "PASS" : "FAIL") \(claim.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0)) \(label) — \(Fmt.displayPath(path)) (\(out.millis) ms)")
+            print("        \(out.agrees ? "agrees" : "disagrees"), safe=\(out.verdict.safeToDelete): \(out.explanation)")
+        }
+        // Remembered across scans
+        var v = BrainVerdict(kind: "logs", regenerable: true, personal: false, safeToDelete: true, reason: "", source: .model, millis: 0)
+        AIFeedback.applyMemory(path: h + "/Library/Logs/Claude", to: &v)
+        let remembered = !v.safeToDelete
+        print("  \(remembered ? "PASS" : "FAIL") a kept path stays kept on the next scan")
+        if !remembered { ok = false }
+        try? await Task.sleep(for: .seconds(4))
+        sampler.cancel()
+        let helperLeft = await BrainWorkerClient.shared.helperPID != nil
+        print(String(format: "  peak: app %.0f MB + helper %.0f MB = %.0f MB (limit 500) · helper exited: %@", mb(peakApp), mb(peakHelper),
+                     mb(peakApp + peakHelper), helperLeft ? "no" : "yes"))
+        if peakApp + peakHelper > 500 * 1_048_576 { ok = false }
+        exit(ok ? 0 : 1)
+    }
+
     @MainActor
     static func run() async {
+        if let dir = argument(after: "--feedback") { await runFeedback(fixture: dir) }
         if let app = argument(after: "--full-uninstall") { await runFullUninstall(app) }
         if let out = argument(after: "--export-queries") { await runExportQueries(to: out) }
         if let input = argument(after: "--eval"), let output = argument(after: "--eval", offset: 2) {
