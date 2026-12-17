@@ -94,8 +94,57 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `--selftest --brain`: loads the model, classifies sample paths and checks the v2.5 memory limits
+    /// (≤100 MB idle, ≤500 MB while the model works, back near idle after it unloads).
+    @MainActor
+    static func runBrain() async {
+        let mb = { (b: UInt64) in Double(b) / 1_048_576 }
+        print("== Model brain")
+        print("  model: \(ModelBrain.modelPath) \(ModelBrain.isModelInstalled ? "" : "(MISSING)")")
+        try? await Task.sleep(for: .seconds(2))
+        let idle = MemoryFootprint.current()
+        print(String(format: "  idle footprint: %.0f MB", mb(idle)))
+
+        await BrainWorkerClient.shared.setIdleSeconds(3)
+        let home = NSHomeDirectory()
+        let samples: [BrainQuery] = [
+            BrainQuery(path: "~/Library/Caches/com.hnc.Discord"),
+            BrainQuery(path: "~/Desktop/Ekran Resmi 2025-03-02 14.10.png"),
+            BrainQuery(path: "~/Projects/okul-projesi/node_modules", context: "(son değişiklik 90 gün önce)"),
+            BrainQuery(path: "/System/Library/Frameworks"),
+            BrainQuery(path: "~/Library/Application Support/MobileSync/Backup/00008110-001A"),
+            BrainQuery(path: "~/Downloads/Spotify-1.2.dmg", context: "(Spotify kurulu, 40 gün önce indirildi)"),
+            BrainQuery(path: "\(home)/Library/Developer/Xcode/DerivedData"),
+            BrainQuery(path: "~/Library/Caches/com.spotify.client", context: "(uygulama açık)"),
+        ]
+        var peakApp = idle, peakHelper: UInt64 = 0
+        let t = Date()
+        for q in samples {
+            let v = await ModelBrain.shared.classify(q, language: .tr)
+            peakApp = max(peakApp, MemoryFootprint.current())
+            if let pid = await BrainWorkerClient.shared.helperPID, let f = MemoryFootprint.of(pid) { peakHelper = max(peakHelper, f) }
+            if let v {
+                print("  \(v.safeToDelete ? "SİL " : "KORU") \(v.kind.padding(toLength: 9, withPad: " ", startingAt: 0)) \(v.source == .gate ? "[kapı]" : "      ") \(String(format: "%5d", v.millis)) ms  \(q.path)")
+                print("        \(v.reason)")
+            } else {
+                print("  ????  (no answer)  \(q.path)")
+            }
+        }
+        let total = peakApp + peakHelper
+        print(String(format: "  %d paths in %.1f s · peak: app %.0f MB + helper %.0f MB = %.0f MB", samples.count,
+                     Date().timeIntervalSince(t), mb(peakApp), mb(peakHelper), mb(total)))
+        try? await Task.sleep(for: .seconds(6))
+        let after = MemoryFootprint.current()
+        let helperAlive = await BrainWorkerClient.shared.helperPID != nil
+        print(String(format: "  after idle exit: app %.0f MB, helper %@", mb(after), helperAlive ? "STILL RUNNING" : "exited"))
+        let ok1 = mb(idle) <= 100, ok2 = mb(total) <= 500, ok3 = !helperAlive && mb(after) <= 100
+        print("  limit idle ≤100 MB: \(ok1 ? "PASS" : "FAIL") · working ≤500 MB: \(ok2 ? "PASS" : "FAIL") · back to idle ≤100 MB: \(ok3 ? "PASS" : "FAIL")")
+        exit(ok1 && ok2 && ok3 ? 0 : 1)
+    }
+
     @MainActor
     static func run() async {
+        if CommandLine.arguments.contains("--brain") { await runBrain() }
         if CommandLine.arguments.contains("--smart") { await runSmart() }
         let m = MemoryReader.read()
         print("== Bellek")

@@ -31,3 +31,6 @@ snapshots/
 
 # Private planning notes (not published)
 notes/
+
+# Local model files (too large for git)
+*.gguf

@@ -13,7 +13,7 @@ OPT="-O"
 [[ "${DEBUG:-}" == "1" ]] && OPT="-Onone -g"
 
 mkdir -p build
-SOURCES=$(find Sources -name '*.swift' | sort)
+SOURCES=$(find Sources/Tidymac -name '*.swift' | sort)
 
 # Bozuk CLT geçici çözümü: eski CLT'den kalan module.modulemap, yenisindeki bridging.modulemap ile
 # çakışıyor ("redefinition of module 'SwiftBridging'"). Varsa VFS overlay ile gizle.
@@ -26,6 +26,17 @@ if [[ -f "$STALE" && -f /Library/Developer/CommandLineTools/usr/include/swift/br
     echo "! Bozuk CLT tespit edildi, overlay ile derleniyor"
 fi
 
+# Model brain: a separate helper process that runs the language model through llama.cpp.
+# The dylibs are loaded with dlopen at run time (never linked); the app itself never loads them.
+./scripts/fetch-llama.sh
+# shellcheck disable=SC2086
+swiftc $OPT ${EXTRA[@]+"${EXTRA[@]}"} -swift-version 5 \
+    -target arm64-apple-macos15.0 \
+    -I Vendor/llama/include \
+    -module-name TidymacBrain \
+    -o build/TidymacBrain.bin \
+    $(find Sources/BrainWorker -name '*.swift' | sort)
+
 # shellcheck disable=SC2086
 swiftc $OPT ${EXTRA[@]+"${EXTRA[@]}"} -parse-as-library -swift-version 5 \
     -target arm64-apple-macos15.0 \
@@ -36,11 +47,17 @@ swiftc $OPT ${EXTRA[@]+"${EXTRA[@]}"} -parse-as-library -swift-version 5 \
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv build/Tidymac.bin "$APP/Contents/MacOS/Tidymac"
+mv build/TidymacBrain.bin "$APP/Contents/MacOS/TidymacBrain"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+mkdir -p "$APP/Contents/Frameworks"
+cp build/llama/*.dylib "$APP/Contents/Frameworks/"
+cp build/llama/LICENSE "$APP/Contents/Resources/llama.cpp-LICENSE.txt" 2>/dev/null || true
 
 # Sabit bir imza kimliği varsa onu kullan (Tam Disk Erişimi gibi izinler derlemeler arasında korunur), yoksa ad-hoc.
 IDENTITY="${SIGN_IDENTITY:--}"
+for lib in "$APP"/Contents/Frameworks/*.dylib; do codesign --force --sign "$IDENTITY" "$lib"; done
+codesign --force --sign "$IDENTITY" "$APP/Contents/MacOS/TidymacBrain"
 codesign --force --sign "$IDENTITY" "$APP"
 echo "✓ $APP hazır"
 
