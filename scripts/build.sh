@@ -60,7 +60,7 @@ cp build/llama/LICENSE "$APP/Contents/Resources/Licenses/llama.cpp-LICENSE.txt"
 
 # Language model: bundled as a plain file. The code signature seals it, and the app checks its SHA-256
 # (recorded in Info.plist here) before every first use. CI builds have no model file and ship without it.
-MODEL_FILE="${MODEL_FILE:-tidymac-v0-q4km.gguf}"
+MODEL_FILE="${MODEL_FILE:-tidymac-v1-q4km.gguf}"
 if [[ -f "$MODEL_FILE" ]]; then
     mkdir -p "$APP/Contents/Resources/Models"
     cp "$MODEL_FILE" "$APP/Contents/Resources/Models/"

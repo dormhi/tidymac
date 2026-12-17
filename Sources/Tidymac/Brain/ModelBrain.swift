@@ -29,7 +29,7 @@ struct BrainVerdict: Codable, Sendable, Equatable {
 actor ModelBrain {
     static let shared = ModelBrain()
 
-    static let modelFileName = "tidymac-v0-q4km.gguf"
+    static let modelFileName = "tidymac-v1-q4km.gguf"
 
     private let worker = BrainWorkerClient.shared
 
