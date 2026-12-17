@@ -19,7 +19,7 @@ struct InstalledApp: Identifiable, Hashable {
 /// Bir uygulamaya ait, kaldırırken silinebilecek tek bir dosya ya da klasör.
 struct AppFile: Identifiable, Hashable {
     enum Kind: Int, CaseIterable {
-        case bundle, support, caches, preferences, containers, groupContainers, webData, savedState, logs, launchItems, helpers, other
+        case bundle, support, caches, preferences, containers, groupContainers, webData, savedState, logs, launchItems, helpers, installers, other
 
         var title: String {
             switch self {
@@ -34,6 +34,7 @@ struct AppFile: Identifiable, Hashable {
             case .logs: L("Günlükler ve çökme raporları", "Logs and crash reports", "Журналы и отчёты о сбоях")
             case .launchItems: L("Arka planda başlayanlar", "Launch agents and daemons", "Агенты и демоны запуска")
             case .helpers: L("Yardımcı araçlar", "Helper tools", "Вспомогательные программы")
+            case .installers: L("Kurulum dosyaları ve eski kopyalar", "Installers and old copies", "Установщики и старые копии")
             case .other: L("Diğer", "Other", "Другое")
             }
         }
@@ -50,6 +51,7 @@ struct AppFile: Identifiable, Hashable {
             case .logs: "doc.text"
             case .launchItems: "bolt.horizontal"
             case .helpers: "wrench.and.screwdriver"
+            case .installers: "arrow.down.app"
             case .other: "questionmark.folder"
             }
         }
@@ -63,6 +65,14 @@ struct AppFile: Identifiable, Hashable {
     var size: Int64 = 0
     /// Sahibi root ya da yazma izni yok: yönetici parolasıyla silinir.
     var needsAdmin = false
+    /// Son değişiklik zamanı (modele bağlam olarak verilir).
+    var modified: Date?
+    /// Tam kaldırmanın kuralların bakmadığı yerlerde bulduğu öğe.
+    var deep = false
+    /// Neden bulunduğu ("macOS'un gizli önbellek klasöründe" gibi).
+    var note: String?
+    /// Model bu yolu yanlış tanır (eğitimde /private/var/folders "sistem"): kural karar verir.
+    var skipModel = false
     var id: String { path }
     var displayPath: String { Fmt.displayPath(path) }
     /// Ad eşleşmesi tahmine dayanır: ön seçili gelmez, kullanıcı bakıp işaretler.
@@ -172,7 +182,7 @@ enum AppUninstaller {
                 for s in suffixes where !s.isEmpty && lower.hasSuffix(s) { base = String(lower.dropLast(s.count)) }
                 if base == idLower || embedded.contains(base) {
                     add(dir + "/" + entry, kind, .bundleID)
-                } else if prefixMatch && base.hasPrefix(idLower + ".") {
+                } else if prefixMatch && base.hasPrefix(idLower + "."), !belongsToOtherApp(base, except: idLower) {
                     // com.firma.app.bir.sey: uygulamanın içinde böyle bir parça yoksa başka bir uygulamaya ait olabilir.
                     add(dir + "/" + entry, kind, .name)
                 } else if byName, app.nameKeys.contains(lower), !nameTakenByOtherApp(lower, except: app.bundleID) {
@@ -321,6 +331,156 @@ enum AppUninstaller {
         fm.isWritableFile(atPath: (path as NSString).deletingLastPathComponent)
     }
 
+    // MARK: Tam kaldırma: kuralların bakmadığı yerler
+
+    /// macOS'un kullanıcıya özel önbellek (…/C) ve geçici (…/T) klasörleri; uygulamalar buraya gizli önbellek yazar.
+    static let userTempDirs: Set<String> = {
+        Set([_CS_DARWIN_USER_CACHE_DIR, _CS_DARWIN_USER_TEMP_DIR].compactMap { key -> String? in
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard confstr(key, &buf, buf.count) > 0 else { return nil }
+            let s = (String(cString: buf) as NSString).standardizingPath
+            return s.count > 1 ? s : nil
+        })
+    }()
+
+    /// Komut satırı araçlarının ve Electron uygulamalarının ayar ve veri klasörleri, ve tüm kullanıcıların ortak klasörü.
+    static var deepParents: Set<String> {
+        Set([".config", ".local/share", ".local/state", ".cache"].map { home + "/" + $0 } + ["/Users/Shared"])
+    }
+
+    static let installerExts: Set<String> = ["dmg", "pkg", "zip", "app"]
+    private static let backupSuffixes = [".bak", ".old", ".backup", " backup", "-backup", "_backup", "~", " copy", " old", ".orig"]
+
+    /// Kuralların baktığı yerlerin dışında, uygulamaya ait olabilecek her şey: gizli önbellekler, yedek kopyalar,
+    /// uygulamanın başka kopyaları ve İndirilenler'deki kurulum dosyaları. Hiçbiri silme kapısını geçmeden listelenmez.
+    static func deepFiles(for app: InstalledApp, known: [AppFile]) -> [AppFile] {
+        let idLower = app.bundleID.lowercased()
+        let embedded = embeddedBundleIDs(app.url)
+        var seen = Set(known.map(\.path))
+        var out: [AppFile] = []
+
+        func add(_ path: String, _ kind: AppFile.Kind, _ match: AppFile.Match, _ note: String, skipModel: Bool = false) {
+            let p = (path as NSString).standardizingPath
+            guard !seen.contains(p), fm.fileExists(atPath: p), isSafeTarget(p) else { return }
+            seen.insert(p)
+            var f = AppFile(path: p, kind: kind, match: match)
+            f.deep = true
+            f.note = note
+            f.skipModel = skipModel
+            out.append(f)
+        }
+        /// Tam kimlik ya da uygulamanın içindeki bir parçanın kimliği: kesin. "kimlik.bir.sey": tahmin (ad eşleşmesi gibi).
+        /// Başka bir kurulu uygulamanın kimliği (ai.opencode.desktop.dev gibi) ya da onun parçası asla.
+        func idMatch(_ lower: String) -> AppFile.Match? {
+            let ownerID = lower.hasSuffix(".savedstate") ? String(lower.dropLast(".savedstate".count)) : lower
+            if ownerID == idLower || embedded.contains(ownerID) { return .bundleID }
+            guard ownerID.hasPrefix(idLower + "."), !belongsToOtherApp(ownerID, except: idLower) else { return nil }
+            return .name
+        }
+        func ownsName(_ lower: String) -> Bool { app.nameKeys.contains(lower) && !nameTakenByOtherApp(lower, except: app.bundleID) }
+
+        // 1. macOS'un gizli önbellek ve geçici klasörleri (/var/folders/…/C ve …/T)
+        for dir in userTempDirs.sorted() {
+            for entry in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] {
+                guard let match = idMatch(entry.lowercased()) else { continue }
+                add(dir + "/" + entry, .caches, match,
+                    L("macOS'un gizli önbellek klasöründe", "In macOS's hidden cache folder", "В скрытой папке кэша macOS"),
+                    skipModel: true)
+            }
+        }
+
+        // 2. ~/.config, ~/.local/share, ~/.cache, /Users/Shared
+        for dir in deepParents.sorted() {
+            for entry in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] {
+                let lower = entry.lowercased()
+                let byID = lower == idLower
+                guard byID || ownsName(lower) else { continue }
+                let note = dir == "/Users/Shared"
+                    ? L("Tüm kullanıcıların ortak klasöründe", "In the folder shared by all users", "В общей папке всех пользователей")
+                    : L("Gizli ayar ve veri klasöründe (\(Fmt.displayPath(dir)))", "In a hidden settings and data folder (\(Fmt.displayPath(dir)))", "В скрытой папке настроек и данных (\(Fmt.displayPath(dir)))")
+                add(dir + "/" + entry, dir.hasSuffix("/.cache") ? .caches : .support, byID ? .bundleID : .name, note)
+            }
+        }
+
+        // 3. Yedek kopyalar: bulunan klasörlerin yanında "Ad.bak", "Ad backup", "com.firma.app.plist.old" gibi
+        let backupKinds: Set<AppFile.Kind> = [.support, .caches, .preferences, .containers, .groupContainers]
+        for f in known + out where backupKinds.contains(f.kind) {
+            let dir = (f.path as NSString).deletingLastPathComponent
+            let base = (f.path as NSString).lastPathComponent.lowercased()
+            for entry in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] {
+                let lower = entry.lowercased()
+                guard lower != base, lower.hasPrefix(base) else { continue }
+                let rest = String(lower.dropFirst(base.count))
+                guard backupSuffixes.contains(where: { rest == $0 || rest.hasPrefix($0 + " ") || rest.hasPrefix($0 + ".") }) else { continue }
+                add(dir + "/" + entry, f.kind, f.match, L("Yedek kopya", "Backup copy", "Резервная копия"))
+            }
+        }
+
+        // 4. Uygulamanın başka kopyaları (eski sürümler), Spotlight ile
+        for path in spotlightCopies(of: idLower) where path != app.url.path {
+            guard Bundle(path: path)?.bundleIdentifier?.lowercased() == idLower else { continue }
+            add(path, .installers, .bundleID, L("Uygulamanın başka bir kopyası", "Another copy of the app", "Другая копия приложения"))
+        }
+
+        // 5. İndirilenler'deki kurulum dosyaları: adı uygulamanın adıyla başlayan .dmg / .pkg / .zip
+        let downloads = home + "/Downloads"
+        let keys = app.nameKeys.filter { $0.count >= 4 && !nameTakenByOtherApp($0, except: app.bundleID) }
+            .map { $0.filter { $0.isLetter || $0.isNumber } }.filter { $0.count >= 4 }
+        for entry in (try? fm.contentsOfDirectory(atPath: downloads)) ?? [] {
+            let ext = (entry as NSString).pathExtension.lowercased()
+            guard installerExts.contains(ext) else { continue }
+            if ext == "app" {
+                guard Bundle(path: downloads + "/" + entry)?.bundleIdentifier?.lowercased() == idLower else { continue }
+                add(downloads + "/" + entry, .installers, .bundleID, L("Uygulamanın başka bir kopyası", "Another copy of the app", "Другая копия приложения"))
+                continue
+            }
+            let stem = (entry as NSString).deletingPathExtension.lowercased().filter { $0.isLetter || $0.isNumber }
+            guard keys.contains(where: { stem.hasPrefix($0) }) else { continue }
+            add(downloads + "/" + entry, .installers, .name, L("Kurulum dosyası", "Installer", "Установщик"))
+        }
+
+        return out.map { f in
+            var f = f
+            f.needsAdmin = !canRemove(f.path)
+            return f
+        }
+    }
+
+    /// Ev klasöründeki gizli ayar ve veri klasörleri (~/.claude, ~/.config/x, ~/.local/share/x). Model bunların içinde ne
+    /// olduğunu bilmez (eğitimde hep "araç önbelleği" gördü; ~/.claude'a "önbellek, silinebilir" dedi): bunlara model bakmaz.
+    static func isHomeConfigDir(_ path: String) -> Bool {
+        let p = (path as NSString).standardizingPath
+        let parent = (p as NSString).deletingLastPathComponent
+        if parent == home { return (p as NSString).lastPathComponent.hasPrefix(".") }
+        return [".config", ".local/share", ".local/state"].map { home + "/" + $0 }.contains(parent)
+    }
+
+    /// Kimlik başka bir kurulu uygulamanın kimliği ya da onun altında mı (ve bu uygulamanınkinden daha uzun bir eşleşme mi)?
+    private static func belongsToOtherApp(_ id: String, except own: String) -> Bool {
+        installedNameKeys.contains { other in
+            let o = other.id.lowercased()
+            return o != own && o.count > own.count && (id == o || id.hasPrefix(o + "."))
+        }
+    }
+
+    /// Spotlight'ın bildiği, aynı kimlikli uygulama paketleri (başka bir paketin içindekiler ve Çöp Kutusu hariç).
+    private static func spotlightCopies(of bundleID: String) -> [String] {
+        guard isBundleID(bundleID) else { return [] }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+        p.arguments = ["kMDItemCFBundleIdentifier == '\(bundleID)'c"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init).filter { path in
+            path.hasSuffix(".app") && !(path as NSString).deletingLastPathComponent.contains(".app")
+                && !path.contains("/.Trash/") && !path.hasPrefix("/System/")
+        }
+    }
+
     // MARK: Silinmiş uygulamaların kalıntıları
 
     struct Orphan: Identifiable {
@@ -388,6 +548,8 @@ enum AppUninstaller {
                 var st = stat()
                 f.size = lstat(f.path, &st) == 0 ? Int64(st.st_blocks) * 512 : 0
             }
+            var st = stat()
+            if lstat(f.path, &st) == 0 { f.modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)) }
             return f
         }
     }
@@ -404,6 +566,26 @@ enum AppUninstaller {
         if parent == home {
             return name.hasPrefix(".") && name.count > 2 && !protectedDotFolders.contains(name)
                 && !Exclusions.isExcluded(p, in: Exclusions.all)
+        }
+        // Tam kaldırma: macOS'un kullanıcıya özel önbellek ve geçici klasörlerinde yalnızca kimlik adlı klasörler.
+        if userTempDirs.contains(parent) {
+            return isBundleID(name) && !name.hasPrefix("com.apple.") && !name.contains(".com.apple.")
+                && !Exclusions.isExcluded(p, in: Exclusions.all)
+        }
+        // Tam kaldırma: ~/.config, ~/.local/share, ~/.cache ve /Users/Shared içindeki uygulama klasörü.
+        if deepParents.contains(parent) {
+            return name.count >= 3 && !name.hasPrefix(".") && !genericNames.contains(name) && !name.hasPrefix("com.apple.")
+                && !Exclusions.isExcluded(p, in: Exclusions.all)
+        }
+        // Tam kaldırma: İndirilenler'de yalnızca kurulum dosyaları ve uygulama kopyaları.
+        if parent == home + "/Downloads" {
+            let ext = (name as NSString).pathExtension
+            guard installerExts.contains(ext) else { return false }
+            if ext == "app" {
+                guard let id = Bundle(path: p)?.bundleIdentifier, !id.lowercased().hasPrefix("com.apple."),
+                      id != Bundle.main.bundleIdentifier else { return false }
+            }
+            return !Exclusions.isExcluded(p, in: Exclusions.all)
         }
         // Üretici klasörünün içi (~/Library/Application Support/Google/Chrome) ya da üretici klasörü
         let grand = (parent as NSString).deletingLastPathComponent

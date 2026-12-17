@@ -27,6 +27,21 @@ enum AIReview {
                     "(изменено \(days) дн. назад)")
     }
 
+    /// Context for an uninstaller find, in the training wording: installers and old copies of the app get the
+    /// "is installed" note (the app is installed until it's removed), everything else its last-modified age.
+    static func context(for file: AppFile, appName: String, language: UILanguage) -> String? {
+        guard let days = Fmt.days(since: file.modified) else { return nil }
+        if file.kind == .installers {
+            return pick(language, "(\(appName) kurulu, \(days) gün önce indirildi)", "(\(appName) is installed, downloaded \(days) days ago)",
+                        "(\(appName) установлено, скачано \(days) дн. назад)")
+        }
+        if days <= 0 {
+            return pick(language, "(bugün değişti)", "(modified today)", "(изменено сегодня)")
+        }
+        return pick(language, "(son değişiklik \(days) gün önce)", "(last modified \(days) days ago)",
+                    "(изменено \(days) дн. назад)")
+    }
+
     private static func pick(_ l: UILanguage, _ tr: String, _ en: String, _ ru: String) -> String {
         switch l {
         case .tr: tr

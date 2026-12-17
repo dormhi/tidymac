@@ -247,8 +247,119 @@ enum SelfTest {
         exit(ok ? 0 : 1)
     }
 
+    private static func argument(after flag: String, offset: Int = 1) -> String? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: flag), args.indices.contains(i + offset) else { return nil }
+        return args[i + offset]
+    }
+
+    /// `--selftest --export-queries <out.jsonl>`: runs a normal Cleanup scan and writes every item's facts (path,
+    /// age, in use, category, rule decisions) as JSON lines, as the input for the model's real-disk eval set.
+    @MainActor
+    static func runExportQueries(to out: String) async {
+        let store = CleanupStore()
+        await store.scanAll()
+        var lines: [String] = []
+        for item in store.items.sorted(by: { $0.size > $1.size }) {
+            let row: [String: Any] = [
+                "path": item.urls.first.map { Fmt.displayPath($0.path) } ?? item.detail,
+                "days": Fmt.days(since: item.lastUsed) as Any,
+                "in_use": item.inUse, "category": item.category.rawValue, "sensitive": item.sensitive,
+                "size": item.size, "title": item.title, "note": item.note as Any,
+                "balanced": CleanupPreset.balanced.includes(item), "aggressive": CleanupPreset.aggressive.includes(item),
+            ]
+            if let d = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),
+               let line = String(data: d, encoding: .utf8) { lines.append(line) }
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+        print("  exported \(lines.count) items to \(out)")
+        exit(0)
+    }
+
+    /// `--selftest --eval <in.jsonl> <out.jsonl>`: asks the bundled (or TIDY_MODEL) model each prompt exactly as the
+    /// app does, through the TidymacBrain helper. Input lines: {"id", "lang": "tr|en|ru", "user"}. Output lines add
+    /// the raw model text and the time it took. Scoring is done by notes/ml/eval_real.py.
+    @MainActor
+    static func runEval(input: String, output: String) async {
+        guard let text = try? String(contentsOfFile: input, encoding: .utf8) else { print("  cannot read \(input)"); exit(1) }
+        let worker = BrainWorkerClient.shared
+        var out: [String] = []
+        let t0 = Date()
+        let rows = text.split(separator: "\n").compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        }
+        for (n, row) in rows.enumerated() {
+            guard let id = row["id"], let user = row["user"] as? String else { continue }
+            let lang: UILanguage = switch row["lang"] as? String { case "en": .en; case "ru": .ru; default: .tr }
+            let start = Date()
+            let answer = (try? await worker.generate(model: ModelBrain.modelPath, system: BrainPrompts.system(lang),
+                                                     user: user, maxTokens: 160, stopAfterJSON: true)) ?? ""
+            let result: [String: Any] = ["id": id, "text": answer, "millis": Int(Date().timeIntervalSince(start) * 1000)]
+            if let d = try? JSONSerialization.data(withJSONObject: result), let line = String(data: d, encoding: .utf8) {
+                out.append(line)
+            }
+            if (n + 1) % 25 == 0 { print("  \(n + 1)/\(rows.count)") }
+        }
+        try? (out.joined(separator: "\n") + "\n").write(toFile: output, atomically: true, encoding: .utf8)
+        print(String(format: "  %d answers in %.0f s -> %@", out.count, Date().timeIntervalSince(t0), output))
+        await worker.stop()
+        exit(0)
+    }
+
+    /// `--selftest --full-uninstall <app name or bundle id>`: dry run of the uninstaller's Full uninstall on a real
+    /// app. Prints what the rules find, what the deep search adds, the model's verdicts and what would be selected.
+    /// Nothing is deleted.
+    @MainActor
+    static func runFullUninstall(_ query: String) async {
+        let mb = { (b: UInt64) in Double(b) / 1_048_576 }
+        print("== Full uninstall (dry run): \(query)")
+        let store = UninstallStore()
+        await BrainWorkerClient.shared.setIdleSeconds(3)
+        await store.load()
+        let q = query.lowercased()
+        guard let app = store.apps.first(where: { $0.bundleID.lowercased() == q || $0.name.lowercased() == q }) else {
+            print("  no installed app named \(query)")
+            exit(1)
+        }
+        print("  \(app.name) \(app.bundleID)  model ready: \(store.modelReady)")
+        store.select(.app(app.id))
+        while store.loadingFiles { try? await Task.sleep(for: .milliseconds(100)) }
+        let ruleCount = store.files.count
+        var peakApp = MemoryFootprint.current(), peakHelper: UInt64 = 0
+        let sampler = Task { @MainActor in
+            while !Task.isCancelled {
+                peakApp = max(peakApp, MemoryFootprint.current())
+                if let pid = await BrainWorkerClient.shared.helperPID, let f = MemoryFootprint.of(pid) { peakHelper = max(peakHelper, f) }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        let t0 = Date()
+        await store.fullUninstall()
+        sampler.cancel()
+        print(String(format: "  rules: %d items · full uninstall added %d · %.1f s", ruleCount, store.files.count - ruleCount,
+                     Date().timeIntervalSince(t0)))
+        for f in store.files {
+            let sel = store.checked.contains(f.id) ? "[x]" : "[ ]"
+            let tag = f.deep ? "+" : " "
+            print("  \(sel)\(tag) \(f.kind.title.padding(toLength: 22, withPad: " ", startingAt: 0)) \(String(describing: f.match).padding(toLength: 11, withPad: " ", startingAt: 0)) \(Fmt.bytes(f.size).padding(toLength: 9, withPad: " ", startingAt: 0)) \(f.displayPath)\(f.needsAdmin ? " [admin]" : "")")
+            if let n = f.note { print("         \(n)") }
+            if let v = store.verdicts[f.id] {
+                print("         AI: \(v.safeToDelete ? "delete" : "keep") \(v.kind)\(v.personal ? " personal" : "")\(v.source == .gate ? " [gate]" : "") — \(v.reason)")
+            }
+        }
+        if let m = store.message { print("  \(m)") }
+        print(String(format: "  selected %d items, %@ · peak app %.0f MB + helper %.0f MB", store.checkedFiles.count,
+                     Fmt.bytes(store.checkedSize), mb(peakApp), mb(peakHelper)))
+        exit(0)
+    }
+
     @MainActor
     static func run() async {
+        if let app = argument(after: "--full-uninstall") { await runFullUninstall(app) }
+        if let out = argument(after: "--export-queries") { await runExportQueries(to: out) }
+        if let input = argument(after: "--eval"), let output = argument(after: "--eval", offset: 2) {
+            await runEval(input: input, output: output)
+        }
         if CommandLine.arguments.contains("--ai-scan") { await runAIScan() }
         if CommandLine.arguments.contains("--brain") { await runBrain() }
         if CommandLine.arguments.contains("--fill") { await runFill() }

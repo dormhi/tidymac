@@ -131,6 +131,7 @@ struct UninstallView: View {
         } else {
             VStack(spacing: 0) {
                 detailHeader
+                if let p = store.fullProgress { fullProgressBar(p) }
                 Divider()
                 if store.loadingFiles {
                     ProgressView(L("Veriler aranıyor…", "Looking for its data…", "Поиск данных…")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -170,24 +171,82 @@ struct UninstallView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
+                if let app = store.selectedApp {
+                    Button {
+                        Task { await store.fullUninstall() }
+                    } label: {
+                        Label(L("Tam kaldır", "Full uninstall", "Полное удаление"), systemImage: "sparkles")
+                    }
+                    .disabled(!store.modelReady || store.isFullBusy || store.loadingFiles || store.fullDone.contains(app.id))
+                    .help(store.modelReady
+                          ? L("Gizli önbellekleri, yedek kopyaları, eski sürümleri ve kurulum dosyalarını da arar; bulunanları model inceler. Hiçbir şey sen onaylamadan silinmez.",
+                              "Also looks for hidden caches, backup copies, old versions and installers; the model reviews what it finds. Nothing is deleted until you confirm.",
+                              "Также ищет скрытые кэши, резервные копии, старые версии и установщики; найденное проверяет модель. Ничего не удаляется без подтверждения.")
+                          : L("Yapay zekâ modeli kullanılamıyor", "The AI model isn't available", "Модель ИИ недоступна"))
+                }
                 Button {
                     confirm = true
                 } label: {
                     Label(L("Kaldır (\(Fmt.bytes(store.checkedSize)))", "Remove (\(Fmt.bytes(store.checkedSize)))", "Удалить (\(Fmt.bytes(store.checkedSize)))"), systemImage: "trash")
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(store.checkedFiles.isEmpty || store.loadingFiles)
-                Text(L("\(store.checkedFiles.count) / \(store.files.count) öğe seçili", "\(store.checkedFiles.count) of \(store.files.count) items selected", "Выбрано \(store.checkedFiles.count) из \(store.files.count)"))
-                    .font(.caption).foregroundStyle(.secondary)
+                .disabled(store.checkedFiles.isEmpty || store.loadingFiles || store.isFullBusy)
+                HStack(spacing: 8) {
+                    Button(store.allChecked ? L("Seçimi kaldır", "Deselect all", "Снять выбор") : L("Tümünü seç", "Select all", "Выбрать все")) {
+                        store.toggleAll()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(store.files.isEmpty || store.loadingFiles || store.isFullBusy)
+                    Text(L("\(store.checkedFiles.count) / \(store.files.count) öğe seçili", "\(store.checkedFiles.count) of \(store.files.count) items selected", "Выбрано \(store.checkedFiles.count) из \(store.files.count)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(16)
     }
 
+    private func fullProgressBar(_ p: UninstallStore.FullProgress) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if p.total == 0 {
+                ProgressView().progressViewStyle(.linear)
+                Text(L("Tam kaldırma: gizli yerler aranıyor…", "Full uninstall: searching hidden places…", "Полное удаление: поиск в скрытых местах…"))
+            } else {
+                ProgressView(value: Double(p.done), total: Double(p.total)).progressViewStyle(.linear)
+                Text(L("Model bulunanları inceliyor: \(p.done) / \(p.total)", "The model is reviewing the finds: \(p.done) of \(p.total)", "Модель проверяет найденное: \(p.done) из \(p.total)"))
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(.horizontal, 16).padding(.bottom, 10)
+    }
+
     private var fileList: some View {
+        ScrollViewReader { proxy in
+            fileListBody
+                // Ek bulgular listenin başına eklenince liste kaymış kalmasın: en üste dön.
+                .onChange(of: store.files.filter(\.deep).count) { _, _ in
+                    proxy.scrollTo("top", anchor: .top)
+                }
+        }
+    }
+
+    private var fileListBody: some View {
         List {
+            Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).id("top")
+            let deep = store.files.filter(\.deep)
+            if !deep.isEmpty {
+                Section {
+                    ForEach(deep) { f in FileRow(file: f) }
+                } header: {
+                    HStack {
+                        Label(L("Tam kaldırmanın ek buldukları", "Extra finds of the full uninstall", "Дополнительно найдено при полном удалении"), systemImage: "sparkles")
+                        Spacer()
+                        Text(Fmt.bytes(deep.reduce(0) { $0 + $1.size })).monospacedDigit()
+                    }
+                }
+            }
             ForEach(AppFile.Kind.allCases, id: \.self) { kind in
-                let group = store.files.filter { $0.kind == kind }
+                let group = store.files.filter { $0.kind == kind && !$0.deep }
                 if !group.isEmpty {
                     Section {
                         ForEach(group) { f in FileRow(file: f) }
@@ -205,6 +264,13 @@ struct UninstallView: View {
                         "Items with a lock are system-wide; removing them asks once for an administrator password and deletes them permanently.",
                         "Элементы с замком — системные; при удалении один раз запрашивается пароль администратора, и они удаляются навсегда."),
                       systemImage: "lock.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !deep.isEmpty {
+                Label(L("Ek bulgulardan yalnızca uygulamanın kimliğini taşıyan ve modelin silinebilir dediği önbellekler seçili gelir. Kurulum dosyaları, ad eşleşmeleri ve kişisel olabilecek her şeyi sen seçersin.",
+                        "Of the extra finds, only items named with the app's ID that the model calls deletable are preselected. Installers, name matches and anything that may be personal are up to you.",
+                        "Из дополнительных находок заранее выбраны только объекты с идентификатором приложения, которые модель считает удаляемыми. Установщики, совпадения по имени и всё, что может быть личным, выбираете вы."),
+                      systemImage: "sparkles")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if store.files.contains(where: { $0.match == .name }) {
@@ -255,6 +321,26 @@ private struct FileRow: View {
     @EnvironmentObject private var store: UninstallStore
     let file: AppFile
 
+    @ViewBuilder private func aiBadge(_ v: BrainVerdict) -> some View {
+        let selected = store.checked.contains(file.id)
+        if v.safeToDelete && !selected {
+            Badge(text: L("YZ: Sil?", "AI: Delete?", "ИИ: Удалить?"), color: .yellow, symbol: "exclamationmark.triangle.fill")
+                .help(L("Model silinebilir diyor ama bunun gerçekten bu uygulamaya ait olduğu kesin değil ya da kişisel bir dosya olabilir; seçmeden önce kendin kontrol et",
+                        "The model says it can go, but it's not certain this belongs to the app, or it may be your own file; check it yourself before selecting it",
+                        "Модель считает, что можно удалить, но не точно, что это принадлежит приложению, или это ваш файл; проверьте сами, прежде чем выбрать"))
+        } else if v.kind == "app_data" && v.source == .model {
+            Badge(text: L("YZ: Uygulama verisi", "AI: App data", "ИИ: Данные приложения"), color: .teal, symbol: "sparkles")
+                .help(L("Modelin kararı (\(v.millis) ms)", "The model's verdict (\(v.millis) ms)", "Решение модели (\(v.millis) мс)"))
+        } else {
+            Badge(text: v.safeToDelete ? L("YZ: Sil", "AI: Delete", "ИИ: Удалить") : L("YZ: Koru", "AI: Keep", "ИИ: Оставить"),
+                  color: v.safeToDelete ? .purple : .teal,
+                  symbol: v.source == .gate ? "lock.fill" : "sparkles")
+                .help(v.source == .gate
+                      ? L("Güvenlik kuralı: kişisel ve sistem dosyaları asla silinebilir sayılmaz", "Safety rule: personal and system files are never treated as deletable", "Правило безопасности: личные и системные файлы никогда не считаются удаляемыми")
+                      : L("Modelin kararı (\(v.millis) ms)", "The model's verdict (\(v.millis) ms)", "Решение модели (\(v.millis) мс)"))
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Checkbox(state: store.checked.contains(file.id) ? .on : .off) { store.toggle(file) }
@@ -262,11 +348,18 @@ private struct FileRow: View {
                 HStack(spacing: 5) {
                     Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
                     if file.needsAdmin { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.orange) }
+                    if let v = store.verdicts[file.id] { aiBadge(v) }
                     if file.match == .name { Badge(text: L("Ad eşleşmesi", "Name match", "Совпадение по имени"), color: .orange) }
                     if file.match == .team { Badge(text: L("Aynı geliştirici", "Same developer", "Тот же разработчик"), color: .secondary) }
                 }
                 Text((file.displayPath as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
+                if let note = file.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
+                if let v = store.verdicts[file.id] {
+                    Label(v.reason, systemImage: "sparkles").font(.caption).foregroundStyle(.purple.readable).lineLimit(2)
+                }
             }
             Spacer()
             Text(Fmt.bytes(file.size)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)

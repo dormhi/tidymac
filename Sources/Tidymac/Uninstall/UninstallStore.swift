@@ -14,6 +14,19 @@ final class UninstallStore: ObservableObject {
     @Published private(set) var progressCard: CleaningProgress?
     @Published var message: String?
     @Published private(set) var loadedAt: Date?
+    /// Tam kaldırma: modelin kararları (dosya yolu → karar), ilerleme ve tam taraması yapılmış uygulamalar.
+    @Published private(set) var verdicts: [String: BrainVerdict] = [:]
+    @Published private(set) var fullProgress: FullProgress?
+    @Published private(set) var fullDone: Set<String> = []
+    @Published private(set) var modelReady = false
+
+    struct FullProgress: Equatable {
+        var done = 0
+        var total = 0
+    }
+
+    /// Modelin bakacağı en fazla öğe (her biri ~0,6 s).
+    static let fullReviewLimit = 60
 
     /// Kaldırma bitince: "ne doldu" başlangıç noktası ve disk göstergeleri yenilensin.
     var onRemoved: (() -> Void)?
@@ -37,6 +50,9 @@ final class UninstallStore: ObservableObject {
     func load() async {
         guard !isLoading else { return }
         isLoading = true
+        if !modelReady {
+            modelReady = await Task.detached(priority: .utility) { ModelBrain.isModelUsable }.value
+        }
         loadToken += 1
         let token = loadToken
         let found = await Task.detached(priority: .userInitiated) { AppUninstaller.installedApps() }.value
@@ -86,6 +102,7 @@ final class UninstallStore: ObservableObject {
         selection = sel
         files = []
         checked = []
+        verdicts = [:]
         loadingFiles = true
         let app = selectedApp
         let orphan = selectedOrphan
@@ -102,6 +119,70 @@ final class UninstallStore: ObservableObject {
             checked = Set(files.filter { $0.preselected && !freshOrphan }.map(\.id))
             loadingFiles = false
         }
+    }
+
+    var isFullBusy: Bool { fullProgress != nil }
+
+    /// Tam kaldırma: kuralların bakmadığı yerleri arar, bulunanları ve ad eşleşmelerini modele sordurur. Yalnızca
+    /// kimliğiyle eşleşen ve modelin "silinebilir, kişisel değil" dediği ek bulgular seçili gelir; gerisini kullanıcı seçer.
+    func fullUninstall() async {
+        guard let app = selectedApp, let sel = selection, modelReady, fullProgress == nil, !loadingFiles else { return }
+        fullProgress = FullProgress()
+        let known = files
+        let deep: [AppFile] = await Task.detached(priority: .userInitiated) {
+            AppUninstaller.measure(AppUninstaller.deepFiles(for: app, known: known))
+        }.value
+        guard selection == sel else { fullProgress = nil; return }
+        files += deep.sorted { ($0.kind.rawValue, -$0.size) < ($1.kind.rawValue, -$1.size) }
+        fullDone.insert(app.id)
+        // macOS'un gizli önbellek klasöründeki kimlik adlı klasörler önbellektir: kural seçer.
+        for f in deep where f.skipModel && f.match == .bundleID { checked.insert(f.id) }
+
+        let review = Array((deep.filter { !$0.skipModel } + known.filter { $0.match == .name })
+            .filter { !AppUninstaller.isHomeConfigDir($0.path) }
+            .sorted { $0.size > $1.size }.prefix(Self.fullReviewLimit))
+        fullProgress = FullProgress(done: 0, total: review.count)
+        let lang = Lang.current
+        for f in review {
+            guard selection == sel else { fullProgress = nil; return }
+            let q = BrainQuery(path: Fmt.displayPath(f.path), context: AIReview.context(for: f, appName: app.name, language: lang))
+            if let v = await ModelBrain.shared.classify(q, language: lang), selection == sel {
+                var v = v
+                v.reason = Self.uninstallReason(v, appName: app.name)
+                verdicts[f.id] = v
+                if Self.modelMaySelect(f, v) { checked.insert(f.id) }
+            }
+            fullProgress?.done += 1
+        }
+        guard selection == sel else { fullProgress = nil; return }
+        let extra = deep.reduce(Int64(0)) { $0 + $1.size }
+        message = deep.isEmpty
+            ? L("Tam kaldırma: \(app.name) için başka bir yerde kalıntı bulunmadı.", "Full uninstall: no other leftovers of \(app.name) were found.", "Полное удаление: других остатков \(app.name) не найдено.")
+            : L("Tam kaldırma: \(deep.count) ek öğe bulundu (\(Fmt.bytes(extra))). Listeye bak, onaylayınca silinir.",
+                "Full uninstall: found \(deep.count) more items (\(Fmt.bytes(extra))). Check the list; nothing is deleted until you confirm.",
+                "Полное удаление: найдено ещё \(deep.count) объектов (\(Fmt.bytes(extra))). Проверьте список; ничего не удаляется без подтверждения.")
+        fullProgress = nil
+    }
+
+    /// Model yalnızca kimlikle eşleşen ek bulguyu seçebilir; kurulum dosyaları, ad eşleşmeleri ve kişisel veri hep kullanıcıda.
+    static func modelMaySelect(_ f: AppFile, _ v: BrainVerdict) -> Bool {
+        f.deep && f.match == .bundleID && f.kind != .installers && v.safeToDelete && !v.personal
+    }
+
+    var allChecked: Bool { !files.isEmpty && checked.count == files.count }
+
+    /// "Tümünü seç": ad eşleşmeleri ve ek bulgular dahil her şey; silmeden önce onay penceresi yine çıkar.
+    func toggleAll() {
+        checked = allChecked ? [] : Set(files.map(\.id))
+    }
+
+    /// Modelin gerekçesi temizlik için yazılmış ("önbellek değil, silinmez"). Kaldırırken uygulama verisi zaten gidecek
+    /// şeydir: kullanıcıya ne kaybedeceğini söyleyen bir cümle gösterilir.
+    static func uninstallReason(_ v: BrainVerdict, appName: String) -> String {
+        guard v.kind == "app_data", !v.safeToDelete else { return v.reason }
+        return L("\(appName) uygulamasının kendi verisi (ayarlar, hesap, indirdiklerin); silersen geri gelmez. Uygulamayı bir daha kullanmayacaksan silebilirsin.",
+                 "\(appName)'s own data (settings, account, downloaded content); it can't be brought back once deleted. Delete it if you won't use the app again.",
+                 "Собственные данные \(appName) (настройки, аккаунт, загруженное); после удаления не вернуть. Удаляйте, если больше не будете пользоваться приложением.")
     }
 
     func toggle(_ f: AppFile) {
@@ -134,6 +215,7 @@ final class UninstallStore: ObservableObject {
         selection = nil
         files = []
         checked = []
+        verdicts = [:]
         await load()
         progressCard = nil
         onRemoved?()
